@@ -13763,7 +13763,7 @@ async function globalPulseImportCacheBackup(file){
    This is deliberately additive: each history source is merged into its existing
    IndexedDB store, never used to replace another source's records. */
 const GLOBAL_PULSE_HISTORY_WORKERS={
-    dollar:"https://coin-chart-history.info-intoken.workers.dev/history?symbol=USD",
+    dollar:"https://financial-chart-history.rahdatair.workers.dev/history",
     coin:"https://coin-chart-history.info-intoken.workers.dev/history",
     crypto:"https://crypto-chart-history.ftara1398.workers.dev/history"
 };
@@ -21027,9 +21027,8 @@ if (
     return {history:record.history,count:Number(record.count)||record.history.length,precision:Math.max(0,Math.min(12,Number(record.precision)||0)),symbol:record.symbol||wanted};
   }
   function saveRemoteMeta(meta){try{localStorage.setItem(REMOTE_META_KEY,JSON.stringify(meta));}catch(e){}}
-  // Refresh priority: Hour > Day > Month > 6M > Year > 5Y > All.
-  // Poll cadence follows the currently selected range; the Hour range always gets the fastest check.
-  function cadenceForRange(name=range){return name==='hour'?60000:name==='day'?5*60000:name==='week'?60*60000:name==='month'?4*3600000:86400000;}
+  // Refresh both authoritative sources on a fixed two-minute cadence, regardless of chart range.
+  function cadenceForRange(name=range){return 2*60*1000;}
   let autoSyncRunning=false,lastSyncAt=syncStateFor(range).completedAt||0,lastScheduledSyncAt=syncStateFor(range).completedAt||0;
   async function checkRemoteHistory(force){
     const syncRange=range;
@@ -21053,11 +21052,10 @@ if (
     const sourceErrors=[];
     try{
       let meta={};try{meta=JSON.parse(localStorage.getItem(REMOTE_META_KEY)||'{}')||{};}catch(e){}
-      const commonLastCheck=Number(meta.github?.checkedAt||meta.github?.failedAt)||0;
-      const commonCheckInterval=meta.github?.initialized?6*60*60*1000:10*60*1000;
-      const commonRecordDue=!commonLastCheck||Date.now()-commonLastCheck>=commonCheckInterval;
       const localHistory=read();
-      const sources=range==='hour'&&!commonRecordDue&&localHistory.length>=50?[WORKER_URL]:HISTORY_URLS;
+      // Worker and manually-uploaded GitHub history are independent sources.
+      // Check both every two minutes; unchanged GitHub files are harmlessly deduplicated below.
+      const sources=HISTORY_URLS;
       const existing=new Set(localHistory.map(p=>String(Number(p.t))+':'+String(Number(p.v))));
       const existingByTime=new Map(localHistory.map(p=>[Math.round(Number(p.t)),Number(p.v)]));
       const workerTimes=new Set(),remoteUpserts=new Map();
@@ -21069,12 +21067,10 @@ if (
         if(range===syncRange)setChartProgress(sourceStart,'processing');
         try{
           let responseText;
-          if(url===GITHUB_URL){
-            const record=typeof window.__financialRecordGetRecord==='function'?await window.__financialRecordGetRecord('global:dollar'):null;
-            responseText=record?JSON.stringify(record):null;
-            if(!responseText)throw new Error('Record-dollar.json is not available in local cache yet');
-          }else{
-            const response=await fetchWithTimeout(url+(url.includes('?')?'&':'?')+'_chartSync='+Date.now(),{method:'GET',headers:{'Accept':'application/json'},cache:'no-store'},12000);
+          {
+            // Fetch the raw GitHub file directly on every cycle. Its update timing is manual
+            // and unpredictable, so the FinancialRecord bootstrap cache is not a freshness gate.
+            const response=await fetchWithTimeout(url+(url.includes('?')?'&':'?')+'_chartSync='+Date.now(),{method:'GET',headers:{'Accept':'application/json'},cache:'no-store'},15000);
             if(!response.ok)throw new Error('HTTP '+response.status);
             responseText=await response.text();
           }
@@ -21145,13 +21141,17 @@ if (
   // Hydrate the local repository first, then sync sources using the selected range's cadence.
   // A missing local history is an initial sync even if an old saved schedule says the next peak is later.
   // This also repairs empty storage after a long period away from the page.
+  function scheduleInitialHistorySync(){
+    const state=syncStateFor(range),now=Date.now(),twoMinutes=2*60*1000;
+    const due=!state.completedAt||now-state.completedAt>=twoMinutes||!read().length;
+    if(due){setChartProgress(3,'processing');checkRemoteHistory(true);}
+    else{state.nextSyncAt=state.completedAt+twoMinutes;saveSyncUi();restoreRangeProgress();}
+  }
   loadHistory().then(()=>{
-    refreshChartTransactions();const state=syncStateFor(range);
-    if(!read().length||!state.nextSyncAt||Date.now()>=state.nextSyncAt){setChartProgress(3,'processing');checkRemoteHistory(true);}
-    else restoreRangeProgress();
+    refreshChartTransactions();scheduleInitialHistorySync();
   }).catch(err=>{
     refreshChartTransactions();if(typeof setPageIssue==='function')setPageIssue('chart-history-sync',String(err&&err.message||err||'Storage failed'),'error');
-    const state=syncStateFor(range);if(!read().length||!state.nextSyncAt||Date.now()>=state.nextSyncAt){setChartProgress(3,'processing');checkRemoteHistory(true);}else restoreRangeProgress();
+    scheduleInitialHistorySync();
   });
   // The live page average is sampled frequently; remote checks are throttled according to range.
   // Keep recording live values every 500 ms, but do not rebuild the SVG while the
@@ -21801,7 +21801,7 @@ if (
     const source=String(text||'').replace(/^\uFEFF/,'').trim();
     if(!source)return null;
     let rows=[];
-    try{const parsed=JSON.parse(source);if(Array.isArray(parsed))rows=parsed;else if(parsed&&parsed.type==='history')rows=[parsed];else if(parsed&&Array.isArray(parsed.records))rows=parsed.records;else if(parsed&&Array.isArray(parsed.history))rows=[parsed];}
+    try{const parsed=JSON.parse(source);if(Array.isArray(parsed))rows=parsed;else if(parsed&&parsed.type==='history')rows=[parsed];else if(parsed&&Array.isArray(parsed.records))rows=parsed.records;else if(parsed&&parsed.histories&&typeof parsed.histories==='object')rows=Object.values(parsed.histories).flat(Infinity).filter(Boolean);else if(parsed&&Array.isArray(parsed.history))rows=[parsed];}
     catch(parseError){rows=source.split(/\r?\n/).map(line=>line.trim()).filter(Boolean).map(line=>{try{return JSON.parse(line)}catch{return null}}).filter(Boolean);}
     const wanted=String(group||'').toUpperCase();
     const record=rows.find(row=>row&&row.type==='history'&&String(row.group||'').toUpperCase()===wanted&&Array.isArray(row.history));
@@ -21809,9 +21809,8 @@ if (
     return {history:record.history,count:Number(record.count)||record.history.length,precision:Number(record.precision)||0,symbol:record.symbol||wanted};
   }
   function saveRemoteMeta(meta){try{localStorage.setItem(REMOTE_META_KEY,JSON.stringify(meta));}catch(e){}}
-  // Refresh priority: Hour > Day > Month > 6M > Year > 5Y > All.
-  // Poll cadence follows the currently selected range; the Hour range always gets the fastest check.
-  function cadenceForRange(name=range){return name==='hour'?60000:name==='day'?5*60000:name==='week'?60*60000:name==='month'?4*3600000:86400000;}
+  // Refresh both authoritative sources on a fixed two-minute cadence, regardless of chart range.
+  function cadenceForRange(name=range){return 2*60*1000;}
   let autoSyncRunning=false,lastSyncAt=syncStateFor(range).completedAt||0,lastScheduledSyncAt=syncStateFor(range).completedAt||0;
   async function checkRemoteHistory(force){
     const syncRange=range;
@@ -21835,10 +21834,9 @@ if (
     const sourceErrors=[];
     try{
       let meta={};try{meta=JSON.parse(localStorage.getItem(REMOTE_META_KEY)||'{}')||{};}catch(e){}
-      const commonLastCheck=Number(meta.github?.checkedAt||meta.github?.failedAt)||0;
-      const commonCheckInterval=meta.github?.initialized?6*60*60*1000:10*60*1000;
-      const commonRecordDue=!commonLastCheck||Date.now()-commonLastCheck>=commonCheckInterval;
-      const sources=range==='hour'&&!commonRecordDue?[WORKER_URL]:HISTORY_URLS;
+      // Worker and manually-uploaded GitHub history are independent sources.
+      // Check both every two minutes; unchanged GitHub files are harmlessly deduplicated below.
+      const sources=HISTORY_URLS;
       const existing=new Set(read().map(p=>String(Number(p.t))+':'+String(Number(p.v))));
       const existingByTime=new Map(read().map(p=>[Math.round(Number(p.t)),Number(p.v)]));
       const workerTimes=new Set(),remoteUpserts=new Map();
@@ -21855,12 +21853,10 @@ if (
         if(range===syncRange)setChartProgress(sourceStart,'processing');
         try{
           let responseText;
-          if(url===GITHUB_URL){
-            const record=typeof window.__financialRecordGetRecord==='function'?await window.__financialRecordGetRecord('global:coin'):null;
-            responseText=record?JSON.stringify(record):null;
-            if(!responseText)throw new Error('Record-coin.json is not available in local cache yet');
-          }else{
-            const response=await fetchWithTimeout(url+(url.includes('?')?'&':'?')+'_chartSync='+Date.now(),{method:'GET',headers:{'Accept':'application/json'},cache:'no-store'},12000);
+          {
+            // Fetch the raw GitHub file directly on every cycle. Its update timing is manual
+            // and unpredictable, so the FinancialRecord bootstrap cache is not a freshness gate.
+            const response=await fetchWithTimeout(url+(url.includes('?')?'&':'?')+'_chartSync='+Date.now(),{method:'GET',headers:{'Accept':'application/json'},cache:'no-store'},15000);
             if(!response.ok)throw new Error('HTTP '+response.status);
             responseText=await response.text();
           }
@@ -21931,17 +21927,21 @@ if (
   // Hydrate the local repository first, then sync sources using the selected range's cadence.
   // A missing local history is an initial sync even if an old saved schedule says the next peak is later.
   // This also repairs empty storage after a long period away from the page.
+  function scheduleInitialCoinHistorySync(){
+    const state=syncStateFor(range),now=Date.now(),twoMinutes=2*60*1000;
+    const due=!state.completedAt||now-state.completedAt>=twoMinutes||!read().length;
+    if(due){setChartProgress(3,'processing');checkRemoteHistory(true);}
+    else{state.nextSyncAt=state.completedAt+twoMinutes;saveSyncUi();restoreRangeProgress();}
+  }
   loadHistory().then(()=>{
     coinHistoryReady=true;
     record();
-    const state=syncStateFor(range);
-    if(!read().length||!state.nextSyncAt||Date.now()>=state.nextSyncAt){setChartProgress(3,'processing');checkRemoteHistory(true);}
-    else restoreRangeProgress();
+    scheduleInitialCoinHistorySync();
   }).catch(err=>{
     coinHistoryReady=true;
     record();
     if(typeof setPageIssue==='function')setPageIssue('coin-chart-history-sync',String(err&&err.message||err||'Storage failed'),'error');
-    const state=syncStateFor(range);if(!read().length||!state.nextSyncAt||Date.now()>=state.nextSyncAt){setChartProgress(3,'processing');checkRemoteHistory(true);}else restoreRangeProgress();
+    scheduleInitialCoinHistorySync();
   });
   // Keep the Coin chart UI refreshing at 500ms; history sampling is independently throttled to 2 minutes.
   // Do not rebuild the SVG while the pointer is over the chart: replacing its DOM repeatedly makes hover labels blink.
@@ -22940,7 +22940,7 @@ const alertButton=$("alerts");if(alertButton)alertButton.onclick=openManager;
    try{localStorage.setItem(marker,JSON.stringify({done:false,retryAt:now+15*60*1000,error:String(error?.message||error)}))}catch{}
   }
  }
- let activeSymbolDataGeneration=0,activeSymbolHistorySyncTimer=null;
+ let activeSymbolDataGeneration=0,activeSymbolHistorySyncTimer=null,activeSymbolSelectedTimeframe='1';
  async function sendActiveSymbolTseBars(item,timeframe,generation=activeSymbolDataGeneration){
   if(!item||item.type!=='tse'||!item.insCode||!frame.contentWindow)return 0;
   const requested=String(timeframe||'1');
@@ -23107,6 +23107,44 @@ const alertButton=$("alerts");if(alertButton)alertButton.onclick=openManager;
    }
    return [...grouped.values()].sort((a,b)=>a.time-b.time);
   };
+  const cacheKey='rahdata_daily_ohlc_cache_v1:'+String(item.key);
+  const postBars=(bars,source)=>{
+   if(!isCurrent()||!Array.isArray(bars)||!bars.length)return 0;
+   frame.contentWindow.postMessage({type:'rahdata-symbol-bars',key:item.key,timeframe:'D',bars,source},'*');
+   return bars.length;
+  };
+  const readDailyCache=()=>{
+   try{
+    const saved=JSON.parse(localStorage.getItem(cacheKey)||'null');
+    const rows=Array.isArray(saved?.bars)?saved.bars:[];
+    return rows.map(b=>({time:Number(b.time),open:Number(b.open),high:Number(b.high),low:Number(b.low),close:Number(b.close)}))
+     .filter(b=>Number.isFinite(b.time)&&b.time>0&&[b.open,b.high,b.low,b.close].every(v=>Number.isFinite(v)&&v>0))
+     .sort((a,b)=>a.time-b.time);
+   }catch{return []}
+  };
+  const saveDailyCache=bars=>{
+   try{localStorage.setItem(cacheKey,JSON.stringify({version:1,updatedAt:Date.now(),bars:bars.slice(-1200)}))}catch(error){console.warn('RAHDATA daily OHLC cache write failed',item.key,error)}
+  };
+  // Paint the last successful daily OHLC snapshot immediately, without waiting for any API.
+  let cachedBars=readDailyCache();
+  if(cachedBars.length)postBars(cachedBars,'Local daily OHLC cache');
+  else{
+   // First visit / older installations: derive provisional daily candles from already
+   // cached symbol prices. The authoritative OHLC feed replaces these when it arrives.
+   try{
+    const points=await readSymbolChartPoints(item.key),days=new Map();
+    for(const point of points){
+     let stamp=Number(point.t);if(stamp>100000000000)stamp/=1000;
+     const value=Number(point.v);if(!Number.isFinite(stamp)||stamp<=0||!Number.isFinite(value)||value<=0)continue;
+     const time=Math.floor(stamp/86400)*86400,bar=days.get(time);
+     if(!bar)days.set(time,{time,open:value,high:value,low:value,close:value});
+     else{bar.high=Math.max(bar.high,value);bar.low=Math.min(bar.low,value);bar.close=value;}
+    }
+    const provisional=[...days.values()].sort((a,b)=>a.time-b.time);
+    if(provisional.length){postBars(provisional,'Cached prices · provisional daily candles');cachedBars=provisional;}
+   }catch(error){console.warn('RAHDATA provisional daily cache unavailable',item.key,error)}
+  }
+  if(!isCurrent())return cachedBars.length;
   try{
    let bars=[],source='';
    if(item.type==='commodity'){
@@ -23142,8 +23180,12 @@ const alertButton=$("alerts");if(alertButton)alertButton.onclick=openManager;
    }
    if(!bars.length)throw new Error('No valid daily OHLC candles received');
    if(!isCurrent())return 0;
-   frame.contentWindow.postMessage({type:'rahdata-symbol-bars',key:item.key,timeframe:'D',bars,source},'*');
-   return bars.length;
+   const merged=new Map(cachedBars.map(bar=>[Number(bar.time),bar]));
+   for(const bar of bars)merged.set(Number(bar.time),bar);
+   const finalBars=[...merged.values()].sort((a,b)=>a.time-b.time);
+   saveDailyCache(finalBars);
+   postBars(finalBars,source+' · cached');
+   return finalBars.length;
   }catch(error){console.warn('RAHDATA daily OHLC history unavailable',item.key,error);return 0}
  }
 
@@ -23152,6 +23194,7 @@ const alertButton=$("alerts");if(alertButton)alertButton.onclick=openManager;
   const generation=++activeSymbolDataGeneration;
   if(activeSymbolHistorySyncTimer){clearInterval(activeSymbolHistorySyncTimer);activeSymbolHistorySyncTimer=null}
   const selectedTimeframe=String(timeframe||'1');
+  activeSymbolSelectedTimeframe=selectedTimeframe;
   startActiveSymbolLive(item);
   const isCurrent=()=>generation===activeSymbolDataGeneration&&current==='symbol'&&activeSymbol?.key===item.key&&overlay.classList.contains('open')&&frame?.contentWindow;
   const send=async()=>{
@@ -23163,10 +23206,10 @@ const alertButton=$("alerts");if(alertButton)alertButton.onclick=openManager;
   void (async()=>{
    try{await send()}catch(error){console.warn('Could not read cached Rahdata symbol history',item.key,error)}
    if(!isCurrent())return;
-   if(item.type==='crypto'||item.type==='commodity')void sendActiveSymbolDailyOhlc(item,generation);
+   if((item.type==='crypto'||item.type==='commodity')&&selectedTimeframe==='D')void sendActiveSymbolDailyOhlc(item,generation);
    activeSymbolHistorySyncTimer=setInterval(async()=>{
     if(!isCurrent())return;
-    try{await syncSymbolHistoryFromRemote(item,force);if(!isCurrent())return;if(item.type==='tse')await sendActiveSymbolTseBars(item,selectedTimeframe,generation);if(isCurrent())await send();if(isCurrent()&&(item.type==='crypto'||item.type==='commodity'))await sendActiveSymbolDailyOhlc(item,generation)}
+    try{await syncSymbolHistoryFromRemote(item,force);if(!isCurrent())return;if(item.type==='tse')await sendActiveSymbolTseBars(item,selectedTimeframe,generation);if(isCurrent())await send();if(isCurrent()&&(item.type==='crypto'||item.type==='commodity')&&activeSymbolSelectedTimeframe==='D')await sendActiveSymbolDailyOhlc(item,generation)}
     catch(error){console.warn('Background symbol history refresh failed',item.key,error)}
    },60000);
    if(item.type==='tse')void sendActiveSymbolTseBars(item,selectedTimeframe,generation);
@@ -23591,7 +23634,7 @@ const alertButton=$("alerts");if(alertButton)alertButton.onclick=openManager;
    if(e.key==='Enter'||e.key===' '){e.preventDefault();activateRahdataTarget(el);}
   });
  });
- window.addEventListener('message',e=>{if(!Array.from(rahChartFrameCache.values()).some(f=>f&&f.contentWindow===e.source))return;const d=e.data;if(d&&d.type==='rahdata-price-alert-fired'){const a=d.alert||{},direction=a.direction==='below'?'below':'above',symbol=String(a.symbol||a.chartKey||'RAHDATA'),target=Number(a.target),price=Number(d.currentPrice),when=new Date(Number(d.timestamp)||Date.now()).toLocaleString('en-US');const title='RAHDATA Price Alert · '+symbol;const message=symbol+' crossed '+direction+' the target price '+(Number.isFinite(target)?target:'—')+'. Current price: '+(Number.isFinite(price)?price:'—')+'. Price '+(direction==='above'?'+':'-')+'. Time: '+when+'.';sendDashboardNotification(title,message,'./icon-192.png',direction==='above'?'BUY':'SELL',direction==='above'?'up':'down').catch(error=>console.warn('RAHDATA price notification failed:',error));sendEmailNotification(title,message).catch(error=>console.warn('RAHDATA price alert email failed:',error));return}if(d&&d.type==='rahdata-close')close();if(d==='rahdata:usd')show('usd');if(d==='rahdata:coin')show('coin');if(d&&d.type==='rahdata-symbol-request')sendActiveSymbolData(d.timeframe||'1',d.force===true);if(d&&d.type==='rahdata-refresh-all-chart-history'){const extra=[];if(activeSymbol?.type==='crypto'&&activeSymbol.symbol)extra.push(activeSymbol.symbol);if(window.__rahdataHistoryRefreshTask){window.__rahdataHistoryRefreshTask.then(()=>{if(current==='symbol'&&activeSymbol)sendActiveSymbolData(d.timeframe||'1',true)}).catch(()=>{})}else{window.__rahdataHistoryRefreshTask=Promise.resolve().then(()=>window.__rahdataRefreshAllChartHistory?window.__rahdataRefreshAllChartHistory(extra):null).then(result=>{if(result?.failures?.length)console.warn('Rahdata full chart history refresh completed with source errors',result.failures);if(current==='symbol'&&activeSymbol)sendActiveSymbolData(d.timeframe||'1',true);return result}).catch(error=>{console.warn('Rahdata full chart history refresh failed',error)}).finally(()=>{window.__rahdataHistoryRefreshTask=null})}}if(d&&d.type==='rahdata-symbol-timeframe'&&activeSymbol&&String(d.key||'')===String(activeSymbol.key))void sendActiveSymbolTseBars(activeSymbol,d.timeframe,activeSymbolDataGeneration);if(d&&d.type==='rahdata-symbol-tab-click')handleSymbolTabClick(d.group);if(d&&d.type==='rahdata-show-list')sendSymbolList(d.group==='all'?'all':d.group==='global'?'global':'crypto');if(d&&d.type==='rahdata-select-symbol')openCatalogSymbol(String(d.key||''),['list1','list2','list3','list4','list5','list6'].includes(d.listId)?d.listId:'list1')});
+ window.addEventListener('message',e=>{if(!Array.from(rahChartFrameCache.values()).some(f=>f&&f.contentWindow===e.source))return;const d=e.data;if(d&&d.type==='rahdata-price-alert-fired'){const a=d.alert||{},direction=a.direction==='below'?'below':'above',symbol=String(a.symbol||a.chartKey||'RAHDATA'),target=Number(a.target),price=Number(d.currentPrice),when=new Date(Number(d.timestamp)||Date.now()).toLocaleString('en-US');const title='RAHDATA Price Alert · '+symbol;const message=symbol+' crossed '+direction+' the target price '+(Number.isFinite(target)?target:'—')+'. Current price: '+(Number.isFinite(price)?price:'—')+'. Price '+(direction==='above'?'+':'-')+'. Time: '+when+'.';sendDashboardNotification(title,message,'./icon-192.png',direction==='above'?'BUY':'SELL',direction==='above'?'up':'down').catch(error=>console.warn('RAHDATA price notification failed:',error));sendEmailNotification(title,message).catch(error=>console.warn('RAHDATA price alert email failed:',error));return}if(d&&d.type==='rahdata-close')close();if(d==='rahdata:usd')show('usd');if(d==='rahdata:coin')show('coin');if(d&&d.type==='rahdata-symbol-request')sendActiveSymbolData(d.timeframe||'1',d.force===true);if(d&&d.type==='rahdata-refresh-all-chart-history'){const extra=[];if(activeSymbol?.type==='crypto'&&activeSymbol.symbol)extra.push(activeSymbol.symbol);if(window.__rahdataHistoryRefreshTask){window.__rahdataHistoryRefreshTask.then(()=>{if(current==='symbol'&&activeSymbol)sendActiveSymbolData(d.timeframe||'1',true)}).catch(()=>{})}else{window.__rahdataHistoryRefreshTask=Promise.resolve().then(()=>window.__rahdataRefreshAllChartHistory?window.__rahdataRefreshAllChartHistory(extra):null).then(result=>{if(result?.failures?.length)console.warn('Rahdata full chart history refresh completed with source errors',result.failures);if(current==='symbol'&&activeSymbol)sendActiveSymbolData(d.timeframe||'1',true);return result}).catch(error=>{console.warn('Rahdata full chart history refresh failed',error)}).finally(()=>{window.__rahdataHistoryRefreshTask=null})}}if(d&&d.type==='rahdata-symbol-timeframe'&&activeSymbol&&String(d.key||'')===String(activeSymbol.key)){activeSymbolSelectedTimeframe=String(d.timeframe||'1');if(activeSymbol.type==='tse')void sendActiveSymbolTseBars(activeSymbol,d.timeframe,activeSymbolDataGeneration);else if((activeSymbol.type==='crypto'||activeSymbol.type==='commodity')&&activeSymbolSelectedTimeframe==='D')void sendActiveSymbolDailyOhlc(activeSymbol,activeSymbolDataGeneration);}if(d&&d.type==='rahdata-symbol-tab-click')handleSymbolTabClick(d.group);if(d&&d.type==='rahdata-show-list')sendSymbolList(d.group==='all'?'all':d.group==='global'?'global':'crypto');if(d&&d.type==='rahdata-select-symbol')openCatalogSymbol(String(d.key||''),['list1','list2','list3','list4','list5','list6'].includes(d.listId)?d.listId:'list1')});
  window.addEventListener('keydown',e=>{if(e.key==='Escape'&&overlay.classList.contains('open'))close()});
  try{const savedState=JSON.parse(sessionStorage.getItem(stateKey)||'null');if(savedState?.open){if(savedState.mode==='symbol'&&savedState.symbolKey){const item=findSymbolCatalogItem(savedState.symbolKey);if(item)open('symbol',item,activeListId);else open('usd',null,activeListId)}else open(savedState.mode==='coin'?'coin':'usd',null,activeListId)}}catch{}
 })();
