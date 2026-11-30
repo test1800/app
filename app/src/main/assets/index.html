@@ -14016,7 +14016,7 @@ async function globalPulseFetchOneSymbolHistory(symbol,timeoutMs=60000){
 
 async function globalPulseRefreshAllHistorySources(extraSymbols=[]){
     const progress=(value,state="auto")=>{if(typeof window.__setFinancialRecordProgress==="function")window.__setFinancialRecordProgress(value,state)};
-    const result={financialRecord:0,dollar:0,coin:0,crypto:0,tse:0,failures:[],failedSymbols:[]};
+    const result={financialRecord:0,dollar:0,coin:0,crypto:0,tse:0,failures:[]};
     progress(2,"auto");
     try{if(typeof window.__rahdataSyncTSERecordFile==='function')result.tse=await window.__rahdataSyncTSERecordFile(true)}catch(error){result.failures.push('TSE Record: '+String(error?.message||error));console.warn('TSE Record sync failed',error)}
     try{
@@ -14077,13 +14077,11 @@ async function globalPulseRefreshAllHistorySources(extraSymbols=[]){
                         }catch(error){
                             const message=symbol+" cache write: "+String(error?.message||error);
                             result.failures.push("Symbol history Worker: "+message);
-                            result.failedSymbols.push(symbol);
                             console.warn("Symbol history cache merge failed",symbol,error);
                         }
                     }else{
                         const message=symbol+": "+String(lastError?.message||lastError||"Request failed");
                         result.failures.push("Symbol history Worker: "+message);
-                        result.failedSymbols.push(symbol);
                         console.warn("Symbol history Worker sync failed after retries",symbol,lastError);
                     }
                     advance();
@@ -14100,48 +14098,6 @@ async function globalPulseRefreshAllHistorySources(extraSymbols=[]){
     return result;
 }
 window.__rahdataRefreshAllChartHistory=globalPulseRefreshAllHistorySources;
-
-
-// Keep the download report and its failed-symbol selection alive until the user
-// closes it or reloads the page. Retrying selected rows must not restart the
-// full download pipeline or touch symbols that succeeded previously.
-async function globalPulseRetryFailedWorkerSymbols(symbols){
-    const unique=Array.from(new Set((symbols||[]).map(x=>String(x||"").trim().toUpperCase()).filter(Boolean)));
-    const result={requested:unique.length,loaded:[],failures:[]};
-    let cursor=0;
-    const worker=async()=>{while(cursor<unique.length){const symbol=unique[cursor++];let record=null,lastError=null;
-        for(let attempt=0;attempt<3&&!record;attempt++){
-            try{record=await globalPulseFetchOneSymbolHistory(symbol,60000)}
-            catch(error){lastError=error;if(attempt<2)await new Promise(resolve=>setTimeout(resolve,800*(attempt+1)))}
-        }
-        if(record){try{await globalPulseMergeSymbolHistory([record]);result.loaded.push(symbol)}catch(error){result.failures.push(symbol+" cache write: "+String(error?.message||error))}}
-        else result.failures.push(symbol+": "+String(lastError?.message||lastError||"Request failed"));
-    }};
-    await Promise.all(Array.from({length:Math.min(3,unique.length)},()=>worker()));
-    try{if(typeof compactAllSymbolChartCaches==="function")await compactAllSymbolChartCaches()}catch(error){result.failures.push("Cache compaction: "+String(error?.message||error))}
-    return result;
-}
-function globalPulseShowDownloadFailureReport(sync){
-    const old=document.getElementById("globalPulseDownloadFailureReport");if(old)old.remove();
-    const overlay=document.createElement("div");overlay.id="globalPulseDownloadFailureReport";
-    overlay.style.cssText="position:fixed;inset:0;z-index:100000;background:#0009;display:flex;align-items:center;justify-content:center;padding:14px";
-    const panel=document.createElement("div");panel.style.cssText="width:min(560px,96vw);max-height:82vh;overflow:auto;background:#151b27;color:#e5e7eb;border:1px solid #46536a;border-radius:12px;padding:16px;box-shadow:0 12px 40px #0009;font:13px Arial,sans-serif";
-    const title=document.createElement("h3");title.textContent="گزارش دانلود؛ موارد ناموفق";title.style.cssText="margin:0 0 10px;font-size:16px";panel.appendChild(title);
-    const note=document.createElement("p");note.textContent="فقط نمادهای ناموفق را تیک بزن و دوباره دریافت کن. موارد موفق دوباره دانلود نمی‌شوند.";note.style.cssText="line-height:1.8;color:#b8c2d3;margin:0 0 12px";panel.appendChild(note);
-    const list=document.createElement("div");list.style.cssText="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:10px 0 14px";
-    const failed=Array.from(new Set(sync.failedSymbols||[]));
-    failed.forEach(symbol=>{const label=document.createElement("label");label.style.cssText="display:flex;align-items:center;gap:8px;padding:9px;border:1px solid #344258;border-radius:7px";const input=document.createElement("input");input.type="checkbox";input.value=symbol;input.checked=true;input.className="global-pulse-retry-symbol";const span=document.createElement("span");span.textContent=symbol;label.append(input,span);list.appendChild(label)});
-    if(failed.length)panel.appendChild(list);
-    const other=(sync.failures||[]).filter(x=>!String(x).startsWith("Symbol history Worker:")&&!String(x).startsWith("Symbol history incomplete:"));
-    if(other.length){const details=document.createElement("pre");details.textContent=other.join("\n");details.style.cssText="white-space:pre-wrap;overflow-wrap:anywhere;color:#f0b7a8;background:#241d22;padding:9px;border-radius:7px;max-height:120px;overflow:auto";panel.appendChild(details)}
-    const status=document.createElement("div");status.style.cssText="color:#fbbf24;min-height:20px;margin:8px 0";panel.appendChild(status);
-    const actions=document.createElement("div");actions.style.cssText="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap";
-    const retry=document.createElement("button");retry.type="button";retry.textContent="دریافت مجدد موارد انتخاب‌شده";retry.style.cssText="padding:9px 12px;border:0;border-radius:7px;background:#2563eb;color:white;font-weight:700;cursor:pointer";
-    const close=document.createElement("button");close.type="button";close.textContent="بستن";close.style.cssText="padding:9px 12px;border:1px solid #526078;border-radius:7px;background:#263244;color:white;cursor:pointer";
-    retry.disabled=!failed.length;
-    retry.addEventListener("click",async()=>{const selected=Array.from(panel.querySelectorAll(".global-pulse-retry-symbol:checked")).map(x=>x.value);if(!selected.length){status.textContent="حداقل یک نماد را انتخاب کن.";return}retry.disabled=true;close.disabled=true;status.textContent="در حال دریافت مجدد: "+selected.join(", ");try{const r=await globalPulseRetryFailedWorkerSymbols(selected);await globalPulseExportCacheBackup();const remaining=failed.filter(x=>!r.loaded.includes(x));panel.querySelectorAll(".global-pulse-retry-symbol").forEach(input=>{if(r.loaded.includes(input.value)){input.checked=false;input.disabled=true;input.parentElement.style.opacity=".45"}});status.textContent="موفق: "+(r.loaded.join(", ")||"هیچ‌کدام")+(r.failures.length?" | ناموفق: "+r.failures.join("؛ "):"");if(!remaining.length&&!r.failures.length){const done=document.createElement("p");done.textContent="تمام نمادهای انتخاب‌شده با موفقیت دریافت شدند.";done.style.color="#4ade80";panel.insertBefore(done,status)} }catch(error){status.textContent="خطا: "+String(error?.message||error)}finally{retry.disabled=false;close.disabled=false}});
-    close.addEventListener("click",()=>overlay.remove());actions.append(retry,close);panel.appendChild(actions);overlay.appendChild(panel);overlay.addEventListener("click",e=>{if(e.target===overlay)overlay.remove()});document.body.appendChild(overlay);
-}
 
 function initGlobalPulseCacheBackupControls(){
     const exportBtn=$("globalPulseCacheExport"),importBtn=$("globalPulseCacheImport"),fileInput=$("globalPulseCacheFile");
@@ -14165,7 +14121,7 @@ function initGlobalPulseCacheBackupControls(){
             const sync=await globalPulseRefreshAllHistorySources();
             await globalPulseExportCacheBackup();
             showCompleted(exportBtn);
-            if(sync.failures.length){globalPulseShowDownloadFailureReport(sync);}
+            if(sync.failures.length){alert(`Record files saved, but some history sources could not be refreshed:\n\n${sync.failures.join("\n")}`);}
         }catch(error){console.error(error);restoreIcon(exportBtn);alert(`Cache download failed: ${error.message||error}`);}
         finally{exportBtn.disabled=false;}
     });
