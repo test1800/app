@@ -5744,6 +5744,14 @@ function globalPulseCompactAssetPrice(type,symbol=""){
         const pct=pctText?Number(pctText):NaN;
         return {name:"OIL",price:document.getElementById("globalOilPrice")?.textContent?.trim()||"-",direction,dailyChangePercent:Number.isFinite(pct)?pct:direction};
     }
+    if(type==="seke" || type==="aux18"){
+        const isSeke=type==="seke";
+        const change=document.getElementById(isSeke?"globalSekeChange":"globalAux18Change");
+        const direction=change?.classList.contains("positive")?1:change?.classList.contains("negative")?-1:0;
+        const pctText=(change?.textContent||"").replace(/[^0-9+-.]/g,"");
+        const pct=pctText?Number(pctText):NaN;
+        return {name:isSeke?"SEKE":"AUX18",price:document.getElementById(isSeke?"globalSekePrice":"globalAux18Price")?.textContent?.trim()||"-",direction,dailyChangePercent:Number.isFinite(pct)?pct:direction};
+    }
     if(type==="tse"){
         const row=Array.from(document.querySelectorAll("#globalTsetmcCards .global-pulse-tsetmc-card")).find(el=>String(el.dataset.tsetmcSymbol||"").trim()===String(symbol||"").trim());
         if(row){

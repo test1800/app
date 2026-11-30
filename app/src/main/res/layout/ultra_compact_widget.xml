@@ -258,6 +258,26 @@
                 android:textColor="#64748B"
                 android:textSize="12sp"
                 android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/widgetGlobalSekeButton"
+                android:layout_width="30dp"
+                android:layout_height="16dp"
+                android:gravity="center"
+                android:text="SEKE"
+                android:textColor="#64748B"
+                android:textSize="10sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/widgetGlobalAux18Button"
+                android:layout_width="34dp"
+                android:layout_height="16dp"
+                android:gravity="center"
+                android:text="18K"
+                android:textColor="#64748B"
+                android:textSize="11sp"
+                android:textStyle="bold" />
         </LinearLayout>
 
         <TextView

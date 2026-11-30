@@ -43,6 +43,7 @@ public class UltraCompactWidget extends AppWidgetProvider {
     private static final String EXTRA_GLOBAL_TYPE = "global_type";
     private static final String EXTRA_GLOBAL_SYMBOL = "global_symbol";
     private static final String GOLD_URL = "https://biquote.io/api/latest?symbols=XAUUSD";
+    private static final String IRAN_METALS_URL = "https://seke-aux18.phloxcoin.workers.dev/";
     private static final String TSE_URL = "https://tsetmc.rxw1.workers.dev/";
     private static final String TSE_FALLBACK_URL = "https://ropmwamrcvvuwrvajxdr.supabase.co/functions/v1/dynamic-service/";
     private static final String TSE_ACTIVE_API_PREF = "tsetmc_active_api";
@@ -578,6 +579,8 @@ public class UltraCompactWidget extends AppWidgetProvider {
         setGlobalSelectorClick(context, views, widgetId, "gold", "");
         setGlobalSelectorClick(context, views, widgetId, "oil", "");
         setGlobalSelectorClick(context, views, widgetId, "tse", "");
+        setGlobalSelectorClick(context, views, widgetId, "seke", "");
+        setGlobalSelectorClick(context, views, widgetId, "aux18", "");
         boolean hasAsset = data.globalAssetType != null && !data.globalAssetType.isEmpty();
         views.setViewVisibility(R.id.widgetGlobalAssetPrice, hasAsset ? android.view.View.VISIBLE : android.view.View.GONE);
         if (!hasAsset) {
@@ -599,6 +602,8 @@ public class UltraCompactWidget extends AppWidgetProvider {
         views.setTextColor(R.id.widgetGlobalGoldButton, "gold".equals(data.globalAssetType) ? 0xFF34D399 : 0xFF64748B);
         views.setTextColor(R.id.widgetGlobalOilButton, "oil".equals(data.globalAssetType) ? 0xFF34D399 : 0xFF64748B);
         views.setTextColor(R.id.widgetGlobalTseButton, "tse".equals(data.globalAssetType) ? 0xFF34D399 : 0xFF64748B);
+        views.setTextColor(R.id.widgetGlobalSekeButton, "seke".equals(data.globalAssetType) ? 0xFF34D399 : 0xFF64748B);
+        views.setTextColor(R.id.widgetGlobalAux18Button, "aux18".equals(data.globalAssetType) ? 0xFF34D399 : 0xFF64748B);
 
         manager.updateAppWidget(widgetId, views);
         if (hasAsset && data.globalAssetFlashDirection != 0) {
@@ -618,7 +623,11 @@ public class UltraCompactWidget extends AppWidgetProvider {
         int flags = PendingIntent.FLAG_UPDATE_CURRENT;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) flags |= PendingIntent.FLAG_IMMUTABLE;
         PendingIntent pi = PendingIntent.getBroadcast(context, requestCode, intent, flags);
-        int id = "gold".equals(type) ? R.id.widgetGlobalGoldButton : "oil".equals(type) ? R.id.widgetGlobalOilButton : R.id.widgetGlobalTseButton;
+        int id = "gold".equals(type) ? R.id.widgetGlobalGoldButton
+                : "oil".equals(type) ? R.id.widgetGlobalOilButton
+                : "seke".equals(type) ? R.id.widgetGlobalSekeButton
+                : "aux18".equals(type) ? R.id.widgetGlobalAux18Button
+                : R.id.widgetGlobalTseButton;
         views.setOnClickPendingIntent(id, pi);
     }
 
@@ -1058,6 +1067,23 @@ public class UltraCompactWidget extends AppWidgetProvider {
             if (!out.globalOilPrice.equals("-")) freshAny = true;
         } catch (Exception ignored) {}
         try {
+            JSONObject metals = new JSONObject(httpGetWithFallback(IRAN_METALS_URL));
+            double seke = metals.optDouble("seke", Double.NaN);
+            double aux18 = metals.optDouble("aux18", Double.NaN);
+            if (isPositive(seke)) {
+                out.globalSekePrice = formatInteger(seke);
+                double pct = metals.optDouble("sekeChange", Double.NaN);
+                if (!Double.isNaN(pct)) out.globalSekeDirection = pct > 0 ? 1 : pct < 0 ? -1 : 0;
+                freshAny = true;
+            }
+            if (isPositive(aux18)) {
+                out.globalAux18Price = formatInteger(aux18);
+                double pct = metals.optDouble("aux18Change", Double.NaN);
+                if (!Double.isNaN(pct)) out.globalAux18Direction = pct > 0 ? 1 : pct < 0 ? -1 : 0;
+                freshAny = true;
+            }
+        } catch (Exception ignored) {}
+        try {
             JSONObject tse = new JSONObject(httpGetTsetmcWithFailover(context, System.currentTimeMillis()));
             JSONArray results = tse.optJSONArray("results");
             if (results != null) {
@@ -1078,6 +1104,8 @@ public class UltraCompactWidget extends AppWidgetProvider {
         out.globalAssetSymbol = gps.getString("compact_asset_symbol", "");
         if ("gold".equals(out.globalAssetType)) { out.globalAssetPrice = out.globalGoldPrice; out.globalAssetDirection = out.globalGoldDirection; }
         else if ("oil".equals(out.globalAssetType)) { out.globalAssetPrice = out.globalOilPrice; out.globalAssetDirection = out.globalOilDirection; }
+        else if ("seke".equals(out.globalAssetType)) { out.globalAssetPrice = out.globalSekePrice; out.globalAssetDirection = out.globalSekeDirection; }
+        else if ("aux18".equals(out.globalAssetType)) { out.globalAssetPrice = out.globalAux18Price; out.globalAssetDirection = out.globalAux18Direction; }
         else if ("tse".equals(out.globalAssetType)) {
             for (WidgetData.TseRow row : out.tseRows) if (row.symbol.equals(out.globalAssetSymbol)) { out.globalAssetPrice = row.price; out.globalAssetDirection = row.direction; break; }
             if (out.globalAssetPrice == null || out.globalAssetPrice.equals("-")) {
@@ -1146,6 +1174,10 @@ public class UltraCompactWidget extends AppWidgetProvider {
             o.put("globalOilPrice", d.globalOilPrice);
             o.put("globalGoldDirection", d.globalGoldDirection);
             o.put("globalOilDirection", d.globalOilDirection);
+            o.put("globalSekePrice", d.globalSekePrice);
+            o.put("globalAux18Price", d.globalAux18Price);
+            o.put("globalSekeDirection", d.globalSekeDirection);
+            o.put("globalAux18Direction", d.globalAux18Direction);
             o.put("globalAssetDirection", d.globalAssetDirection);
             o.put("globalAssetType", d.globalAssetType);
             o.put("globalAssetSymbol", d.globalAssetSymbol);
@@ -1198,6 +1230,10 @@ public class UltraCompactWidget extends AppWidgetProvider {
             d.globalOilPrice = o.optString("globalOilPrice", "-");
             d.globalGoldDirection = o.optInt("globalGoldDirection", 0);
             d.globalOilDirection = o.optInt("globalOilDirection", 0);
+            d.globalSekePrice = o.optString("globalSekePrice", "-");
+            d.globalAux18Price = o.optString("globalAux18Price", "-");
+            d.globalSekeDirection = o.optInt("globalSekeDirection", 0);
+            d.globalAux18Direction = o.optInt("globalAux18Direction", 0);
             d.globalAssetDirection = o.optInt("globalAssetDirection", 0);
             d.globalAssetType = o.optString("globalAssetType", "");
             d.globalAssetSymbol = o.optString("globalAssetSymbol", "");
@@ -1788,8 +1824,12 @@ public class UltraCompactWidget extends AppWidgetProvider {
         long rotationStartMs = 0L;
         String globalGoldPrice = "-";
         String globalOilPrice = "-";
+        String globalSekePrice = "-";
+        String globalAux18Price = "-";
         int globalGoldDirection = 0;
         int globalOilDirection = 0;
+        int globalSekeDirection = 0;
+        int globalAux18Direction = 0;
         String globalAssetType = "";
         String globalAssetSymbol = "";
         String globalAssetPrice = "-";
