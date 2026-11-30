@@ -274,7 +274,7 @@
                 android:layout_width="34dp"
                 android:layout_height="16dp"
                 android:gravity="center"
-                android:text="18K"
+                android:text="18XAU"
                 android:textColor="#64748B"
                 android:textSize="11sp"
                 android:textStyle="bold" />

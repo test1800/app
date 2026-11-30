@@ -4143,7 +4143,7 @@ h1 {
     border:1px solid rgba(251,191,36,.28);
     color:#fcd34d;
 }
-.global-pulse-iran-icon.aux18{font-size:8px;letter-spacing:-.5px;}
+.global-pulse-iran-icon.aux18{font-size:7px;letter-spacing:-.55px;}
 .global-pulse-iran-metal-card .global-pulse-price-row{margin-top:6px;}
 @media(min-width:900px){.global-pulse-iran-metals{grid-column:1 / 3;}}
 @media(max-width:899px){
@@ -7030,13 +7030,13 @@ h1 {
                 <span id="globalOilChange" class="global-pulse-change global-pulse-change-inline flat">--</span>
             </div>
         </article>
-        <div id="globalIranMetalsCards" class="global-pulse-iran-metals" aria-label="Iranian coin and 18K gold prices">
+        <div id="globalIranMetalsCards" class="global-pulse-iran-metals" aria-label="SEKE and 18XAU prices">
             <article class="global-pulse-card global-pulse-iran-metal-card">
                 <div class="global-pulse-card-top">
                     <div class="global-pulse-asset">
                         <span class="global-pulse-icon global-pulse-iran-icon seke" aria-hidden="true">🪙</span>
                         <div>
-                            <div class="global-pulse-name">Coin <button type="button" class="global-pulse-compact-select" data-global-compact-asset="seke" aria-label="Show Iranian Coin in Ultra Compact" title="Show Iranian Coin in Ultra Compact">◎</button></div>
+                            <div class="global-pulse-name">SEKE <button type="button" class="global-pulse-compact-select" data-global-compact-asset="seke" aria-label="Show SEKE in Ultra Compact" title="Show SEKE in Ultra Compact">◎</button></div>
                             <div class="global-pulse-symbol">SEKE · TOMAN</div>
                         </div>
                     </div>
@@ -7050,9 +7050,9 @@ h1 {
             <article class="global-pulse-card global-pulse-iran-metal-card">
                 <div class="global-pulse-card-top">
                     <div class="global-pulse-asset">
-                        <span class="global-pulse-icon global-pulse-iran-icon aux18" aria-hidden="true">18K</span>
+                        <span class="global-pulse-icon global-pulse-iran-icon aux18" aria-hidden="true">18XAU</span>
                         <div>
-                            <div class="global-pulse-name">18K Gold <button type="button" class="global-pulse-compact-select" data-global-compact-asset="aux18" aria-label="Show 18K Gold in Ultra Compact" title="Show 18K Gold in Ultra Compact">◎</button></div>
+                            <div class="global-pulse-name">18XAU <button type="button" class="global-pulse-compact-select" data-global-compact-asset="aux18" aria-label="Show 18XAU in Ultra Compact" title="Show 18XAU in Ultra Compact">◎</button></div>
                             <div class="global-pulse-symbol">AUX18 · TOMAN</div>
                         </div>
                     </div>
@@ -17212,11 +17212,17 @@ async function rfkjTseWithSessionSlot(task){
     }
 }
 function rfkjIsTseCoin(value){return String(value||"").trim().toUpperCase().startsWith("TSE|");}
-function rfkjIsChartAsset(value){return ["USD","COIN"].includes(String(value||"").trim().toUpperCase());}
+function rfkjIsChartAsset(value){return ["USD","COIN","SEKE","AUX18"].includes(String(value||"").trim().toUpperCase());}
 const RFKJ_CHART_ASSET_CONFIG={
     USD:{db:"FinancialDashboardPriceChartDB",store:"numericHistory",url:"https://financial-chart-history.rahdatair.workers.dev/history"},
-    COIN:{db:"FinancialDashboardCoinChartDB",store:"coinNumericHistory",url:"https://coin-chart-history.info-intoken.workers.dev/history"}
+    COIN:{db:"FinancialDashboardCoinChartDB",store:"coinNumericHistory",url:"https://coin-chart-history.info-intoken.workers.dev/history"},
+    // GLOBAL Iranian assets: raw [timestamp, price] points from their own Worker.
+    // They intentionally use memory/remote history only; never mix them with Oil/Gold/TSE caches.
+    SEKE:{url:"https://crypto-chart-history.ftara1398.workers.dev/history?symbol=SEKE"},
+    AUX18:{url:"https://crypto-chart-history.ftara1398.workers.dev/history?symbol=AUX18"}
 };
+const RFKJ_GLOBAL_ASSET_PRICES_URL="https://crypto-chart-history.ftara1398.workers.dev/prices";
+const rfkjGlobalAssetPriceCache=new Map();
 const rfkjChartAssetCache=new Map();
 const rfkjChartAssetInFlight=new Map();
 function rfkjChartAssetRows(payload){
@@ -17252,7 +17258,7 @@ function rfkjNormalizeChartAssetRows(rows){
 }
 async function rfkjReadChartAssetIndexedDb(asset){
     const config=RFKJ_CHART_ASSET_CONFIG[asset];
-    if(!config||!window.indexedDB)return [];
+    if(!config||!config.db||!config.store||!window.indexedDB)return [];
     const db=await new Promise((resolve,reject)=>{
         const req=indexedDB.open(config.db);
         req.onupgradeneeded=()=>{const db=req.result;if(!db.objectStoreNames.contains(config.store))db.createObjectStore(config.store,{keyPath:"id"});};
@@ -17288,11 +17294,13 @@ async function rfkjFetchChartAssetRows(asset){
                     // Persist Worker repairs in the same authoritative IndexedDB
                     // store used by the chart, Signal Matrix and cache backup.
                     // The shared merge helper writes only genuinely changed points.
-                    try{
-                        const persisted=await globalPulseMergeNumericHistory(config,remote);
-                        if(!persisted)console.warn(`${asset} Worker returned rows but IndexedDB merge stored no points`);
-                    }catch(cacheError){
-                        console.warn(`${asset} Worker history could not be persisted; keeping the in-memory result`,cacheError);
+                    if(config.db&&config.store){
+                        try{
+                            const persisted=await globalPulseMergeNumericHistory(config,remote);
+                            if(!persisted)console.warn(`${asset} Worker returned rows but IndexedDB merge stored no points`);
+                        }catch(cacheError){
+                            console.warn(`${asset} Worker history could not be persisted; keeping the in-memory result`,cacheError);
+                        }
                     }
                     const merged=new Map(rows.map(x=>[x.t,x]));
                     remote.forEach(x=>merged.set(x.t,x));
@@ -17318,17 +17326,41 @@ function rfkjChartAssetBuildCandles(rows,timeframe){
         else{old.high=Math.max(old.high,v);old.low=Math.min(old.low,v);old.close=v;}
     }
     const candles=Array.from(groups.values()).sort((a,b)=>a.timestamp.localeCompare(b.timestamp));
-    if(candles.length<2)throw new Error(`${tf} chart timeframe has insufficient candles`);
+    if(candles.length<1)throw new Error(`${tf} chart timeframe has insufficient candles`);
     return candles;
 }
+async function rfkjFetchGlobalAssetLivePrice(asset){
+    const symbol=String(asset||"").trim().toUpperCase();
+    const cached=rfkjGlobalAssetPriceCache.get(symbol);
+    if(cached&&Date.now()-cached.at<30000)return cached;
+    const response=await fetchWithTimeout(RFKJ_GLOBAL_ASSET_PRICES_URL+"?_matrix="+Date.now(),{method:"GET",cache:"no-store",headers:{"Accept":"application/json"}},8000);
+    if(!response.ok)throw new Error(`GLOBAL prices HTTP ${response.status}`);
+    const payload=await response.json();
+    const price=Number(payload?.prices?.[symbol]);
+    if(!Number.isFinite(price)||price<=0)throw new Error(`${symbol} live price unavailable`);
+    const result={price,updated:Number(payload?.timestamp)>0?new Date(Number(payload.timestamp)).toISOString():new Date().toISOString(),source:payload?.sources?.[symbol]||"SEKE-AUX18"};
+    rfkjGlobalAssetPriceCache.set(symbol,{...result,at:Date.now()});
+    return result;
+}
 async function rfkjFetchChartAssetData(asset,timeframe){
-    const key=`${asset}:${timeframe}`,cached=rfkjChartAssetCache.get(key);
+    const normalized=String(asset||"").trim().toUpperCase(),key=`${normalized}:${timeframe}`,cached=rfkjChartAssetCache.get(key);
     if(cached&&Date.now()-cached.at<30000)return cached.value;
-    const rows=await rfkjFetchChartAssetRows(asset),candles=rfkjChartAssetBuildCandles(rows,timeframe);
-    const signals=rfkjCalculateTseSignals(candles),last=rows[rows.length-1],cutoff=Number(last.t)-86400000;
+    const rows=await rfkjFetchChartAssetRows(normalized);
+    let candles=rfkjChartAssetBuildCandles(rows,timeframe);
+    const last=rows[rows.length-1],cutoff=Number(last.t)-86400000;
     let prior=null;for(let i=rows.length-2;i>=0;i--){if(Number(rows[i].t)<=cutoff){prior=rows[i];break;}}
-    const dailyChangePercent=prior&&Number(prior.v)>0?((Number(last.v)-Number(prior.v))/Number(prior.v))*100:null;
-    const value={...signals,price:Number(last.v),dailyChangePercent,updated:new Date(Number(last.t)).toISOString(),symbol:asset,source:"chart-history-cache",timeframe:String(timeframe)};
+    let livePrice=Number(last.v),updated=new Date(Number(last.t)).toISOString(),source="chart-history-cache";
+    if(normalized==="SEKE"||normalized==="AUX18"){
+        try{
+            const live=await rfkjFetchGlobalAssetLivePrice(normalized);
+            livePrice=live.price;updated=live.updated;source=live.source;
+            // Apply the live quote to the current bucket before calculating RF/KJ/ST.
+            candles=candles.map((c,i)=>i===candles.length-1?{...c,high:Math.max(Number(c.high),livePrice),low:Math.min(Number(c.low),livePrice),close:livePrice}:c);
+        }catch(error){console.warn(`${normalized} live price unavailable; using last valid history point`,error);}
+    }
+    const signals=rfkjCalculateTseSignals(candles);
+    const dailyChangePercent=prior&&Number(prior.v)>0?((livePrice-Number(prior.v))/Number(prior.v))*100:null;
+    const value={...signals,price:livePrice,dailyChangePercent,updated,symbol:normalized,source,timeframe:String(timeframe)};
     rfkjChartAssetCache.set(key,{at:Date.now(),value});
     return value;
 }
@@ -17340,9 +17372,9 @@ function rfkjTseSlotForCoin(value){
 function rfkjRefreshTseOptions(){
     document.querySelectorAll(".rfkj-instance-coin").forEach(select=>{
         const current=String(select.value||"");
-        for(const asset of ["USD","COIN"]){
+        for(const asset of ["USD","COIN","SEKE","AUX18"]){
             if(!Array.from(select.options).some(option=>option.value===asset)){
-                const option=document.createElement("option");option.value=asset;option.textContent=asset;option.dataset.rfkjChartOption="1";
+                const option=document.createElement("option");option.value=asset;option.textContent=asset==="SEKE"?"SEKE":asset==="AUX18"?"18XAU":asset;option.dataset.rfkjChartOption="1";
                 select.appendChild(option);
             }
         }
@@ -18178,7 +18210,7 @@ function rfkjUpdateHeaderPrice(index){
     const coinEl=el.querySelector(".rfkj-header-coin");
     const updatedEl=el.querySelector(".rfkj-header-updated");
     const dailyEl=el.querySelector(".rfkj-header-daily-change");
-    if(coinEl)coinEl.textContent=rfkjIsTseCoin(coin)?(rfkjTseSlotForCoin(coin)?.symbol||"TSE"):coin;
+    if(coinEl)coinEl.textContent=rfkjIsTseCoin(coin)?(rfkjTseSlotForCoin(coin)?.symbol||"TSE"):coin==="AUX18"?"18XAU":coin;
     if(priceEl){
         const price=Number(s.latestPrice);
         const valid=Number.isFinite(price)&&price>0;
@@ -18565,7 +18597,7 @@ async function rfkjSendNotification(index,title,message,type="RFKJ"){
         const tseSlot=rfkjIsTseCoin(coin)?rfkjTseSlotForCoin(coin):null;
         const displayCoin=rfkjIsTseCoin(coin)
             ? String(tseSlot?.symbol||tseSlot?.name||"TSE").trim()
-            : coin;
+            : coin==="AUX18"?"18XAU":coin;
         /* Resolve the internal TSE|SLOTn key centrally for every Matrix alert
            (start, stop and indicator transitions), including Android native alerts. */
         const safeTitle=String(title||"").replace(/TSE\|SLOT[1-4]/gi,displayCoin);
@@ -18624,8 +18656,8 @@ async function rfkjFetchOne(index,timeframe,notify=true){
         let rfPercent=data.RFPercent??data.rfPercent??data.RF_PERCENT??data.rf_percent;
         let kjPercent=data.KJPercent??data.kjPercent??data.KJ_PERCENT??data.kj_percent;
         let stPercent=data.STPercent??data.stPercent??data.ST_PERCENT??data.st_percent;
-        // TSE/USD/COIN percentages are informational only: compare the live
-        // chart quote with each calculated indicator line. They never feed direction.
+        // TSE/USD/COIN/SEKE/AUX18 percentages are informational only: compare
+        // the live chart quote with each calculated indicator line.
         if(isTse||isChartAsset){
             const livePrice=Number(data.price);
             rfPercent=rfkjTseDistancePercent(livePrice,data.RFValue);
@@ -18721,7 +18753,7 @@ async function rfkjFetchOne(index,timeframe,notify=true){
                 const colorText=change.value>0?"WHITE":"BLUE";
                 const notificationCoin=isTse
                     ? (rfkjTseSlotForCoin(coin)?.symbol||rfkjTseSlotForCoin(coin)?.name||"TSE")
-                    : coin;
+                    : coin==="AUX18"?"18XAU":coin;
                 await rfkjSendNotification(index,`🔔 ${notificationCoin} • ${rfkjTimeframeLabel(timeframe)} • #${index}`,`${change.name} → ${colorText}`,colorType);
             }
         }
@@ -19030,6 +19062,8 @@ function crossoverAssetSymbol(value){
     if(v==="GOLD")return "Gold";
     if(v==="OIL")return "Crude Oil";
     if(v.startsWith("TSE|"))return crossoverTseSymbol(v)||"TSE";
+    if(v==="AUX18")return "18XAU";
+    if(v==="SEKE")return "SEKE";
     return v;
 }
 function crossoverTseSymbol(value){
@@ -19062,6 +19096,8 @@ function crossoverAssetLabel(value){
     if(v==="GOLD")return "GOLD";
     if(v==="OIL")return "OIL";
     if(v.startsWith("TSE|"))return crossoverTseSymbol(v)||"TSE";
+    if(v==="SEKE")return "SEKE";
+    if(v==="AUX18")return "18XAU";
     return v;
 }
 function crossoverNotificationAssetLabel(value){
@@ -19070,6 +19106,8 @@ function crossoverNotificationAssetLabel(value){
         const symbol=crossoverTseSymbol(v);
         return symbol ? `${symbol} / IR` : "TSE / IR";
     }
+    if(v==="SEKE")return "SEKE";
+    if(v==="AUX18")return "18XAU";
     return v;
 }
 function crossoverIsTseAsset(value){
@@ -19078,7 +19116,7 @@ function crossoverIsTseAsset(value){
 function crossoverPriceText(value,asset){
     const n=Number(value);
     if(!Number.isFinite(n)||n<=0)return "-";
-    if(crossoverIsTseAsset(asset))return Math.round(n).toLocaleString("en-US");
+    if(crossoverIsTseAsset(asset)||["SEKE","AUX18"].includes(String(asset||"").toUpperCase()))return Math.round(n).toLocaleString("en-US");
     return crossoverFormatPrice(n, asset);
 }
 function crossoverAssetOptions(){
@@ -19111,7 +19149,7 @@ function crossoverAssetOptions(){
         CROSSOVER_COINS.forEach(add);
     }
 
-    ["USD","GOLD","OIL"].forEach(add);
+    ["USD","GOLD","OIL","SEKE","AUX18"].forEach(add);
 
     /* Persisted slot selections are ALWAYS added, including TSE symbols. */
     for(let i=1;i<=CROSSOVER_COUNT;i++){
@@ -19141,6 +19179,10 @@ function crossoverAssetOptions(){
 }
 async function crossoverFetchSpecialPrice(asset){
     const v=String(asset||"").toUpperCase();
+    if(v==="SEKE"||v==="AUX18"){
+        const live=await rfkjFetchGlobalAssetLivePrice(v);
+        return {price:live.price,updated:live.updated,source:live.source};
+    }
     if(v==="GOLD"||v==="OIL"){
         const symbol=CROSSOVER_COMMODITY_ASSETS[v].apiSymbol;
         try {
@@ -19667,7 +19709,7 @@ const crossoverDailyPercentCache = new Map();
 const crossoverDailyPercentInFlight = new Map();
 async function crossoverFetchDailyPercent(asset){
     const v=String(asset||"").trim().toUpperCase();
-    if(!v||v==="USD")return null;
+    if(!v||v==="USD"||v==="SEKE"||v==="AUX18")return null;
     if(v==="GOLD"||v==="OIL"||v.startsWith("TSE|")){
         try{
             const item=globalPulseCompactAssetPrice(v==="GOLD"?"gold":v==="OIL"?"oil":"tse",v.startsWith("TSE|")?crossoverTseSymbol(v):"");
@@ -23802,6 +23844,7 @@ async function rahLiveCommodity(item,generation){
   const card=name.closest('.global-pulse-card');
   if(card?.classList.contains('global-pulse-gold')){open('symbol',{key:'global:gold',group:'global',type:'commodity',symbol:'XAUUSD',name:'Gold'});return;}
   if(card?.classList.contains('global-pulse-oil')){open('symbol',{key:'global:oil',group:'global',type:'commodity',symbol:'USOIL',name:'Oil'});return;}
+  if(card?.classList.contains('global-pulse-iran-metal-card')){const isSeke=card.querySelector('#globalSekePrice')!==null;const isAux18=card.querySelector('#globalAux18Price')!==null;if(isSeke)open('symbol',{key:'global:seke',group:'global',type:'commodity',symbol:'SEKE',name:'SEKE'});else if(isAux18)open('symbol',{key:'global:aux18',group:'global',type:'commodity',symbol:'AUX18',name:'AUX18'});return;}
   if(card?.classList.contains('global-pulse-tsetmc-card')){const slot=Number(card.dataset.tsetmcSlot)||0;const instrument=globalPulseTsetmcGetSlots()[slot-1];const item=instrument&&instrument.insCode?{key:'global:tse:'+String(instrument.insCode),group:'global',type:'tse',symbol:String(instrument.symbol||''),name:String(instrument.symbol||''),insCode:String(instrument.insCode)}:null;if(item)open('symbol',item);}
  }
 
@@ -23817,6 +23860,13 @@ async function rahLiveCommodity(item,generation){
   }
   if(card?.classList.contains('global-pulse-oil')){
    open('symbol',{key:'global:oil',group:'global',type:'commodity',symbol:'USOIL',name:'Oil'});return;
+  }
+  if(card?.classList.contains('global-pulse-iran-metal-card')){
+   const isSeke=card.querySelector('#globalSekePrice')!==null;
+   const isAux18=card.querySelector('#globalAux18Price')!==null;
+   if(isSeke)open('symbol',{key:'global:seke',group:'global',type:'commodity',symbol:'SEKE',name:'SEKE'});
+   else if(isAux18)open('symbol',{key:'global:aux18',group:'global',type:'commodity',symbol:'AUX18',name:'AUX18'});
+   return;
   }
   if(card?.classList.contains('global-pulse-tsetmc-card')){
    const slot=Number(card.dataset.tsetmcSlot)||0;

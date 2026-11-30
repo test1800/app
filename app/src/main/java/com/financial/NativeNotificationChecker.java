@@ -52,6 +52,8 @@ public final class NativeNotificationChecker {
     private static final String TSE_CDN_API_BASE = "https://cdn.tsetmc.com/api/";
     private static final String USD_CHART_HISTORY_URL = "https://financial-chart-history.rahdatair.workers.dev/history";
     private static final String COIN_CHART_HISTORY_URL = "https://coin-chart-history.info-intoken.workers.dev/history";
+    private static final String GLOBAL_ASSET_HISTORY_URL = "https://crypto-chart-history.ftara1398.workers.dev/history";
+    private static final String GLOBAL_ASSET_PRICES_URL = "https://crypto-chart-history.ftara1398.workers.dev/prices";
     private static final String COMMODITY_BATCH_URL = "https://biquote.io/api/latest?symbols=XAUUSD&symbols=USOIL";
     private static final long TSE_TSETMC_REFRESH_MS = 60_000L;
     private static final int TSE_TSETMC_START_MIN = 8 * 60 + 45;
@@ -592,7 +594,8 @@ public final class NativeNotificationChecker {
     private static boolean isCrossoverSpecialAsset(String asset) {
         if (asset == null) return false;
         String value = asset.trim().toUpperCase(Locale.ROOT);
-        return "GOLD".equals(value) || "OIL".equals(value) || value.startsWith("TSE|");
+        return "GOLD".equals(value) || "OIL".equals(value) || "SEKE".equals(value)
+                || "AUX18".equals(value) || value.startsWith("TSE|");
     }
 
     private static String crossoverDisplayName(Context context, String asset) {
@@ -600,6 +603,8 @@ public final class NativeNotificationChecker {
         String value = asset.trim().toUpperCase(Locale.ROOT);
         if ("GOLD".equals(value)) return "GOLD";
         if ("OIL".equals(value)) return "OIL";
+        if ("SEKE".equals(value)) return "SEKE";
+        if ("AUX18".equals(value)) return "18XAU";
         if (value.startsWith("TSE|")) {
             String symbol = value.substring(4);
             if (symbol.matches("SLOT\\d+")) {
@@ -616,7 +621,7 @@ public final class NativeNotificationChecker {
         if (!isPositive(value)) return "-";
         String key = asset == null ? "" : asset.trim().toUpperCase(Locale.ROOT);
         if ("USD".equals(key)) return String.format(Locale.US, "%,.0f", value);
-        if ("GOLD".equals(key)) return String.format(Locale.US, "%,.0f", value);
+        if ("GOLD".equals(key) || "SEKE".equals(key) || "AUX18".equals(key)) return String.format(Locale.US, "%,.0f", value);
         if ("OIL".equals(key)) return String.format(Locale.US, "%,.2f", value);
         if (key.startsWith("TSE|")) return String.format(Locale.US, "%,.0f", value);
         int decimals = cryptoPriceDecimals(key);
@@ -760,6 +765,11 @@ public final class NativeNotificationChecker {
 
     private static double fetchCrossoverSpecialPrice(Context context, String asset) throws Exception {
         String value = asset.trim().toUpperCase(Locale.ROOT);
+        if ("SEKE".equals(value) || "AUX18".equals(value)) {
+            JSONObject data = new JSONObject(httpGet(GLOBAL_ASSET_PRICES_URL + "?t=" + System.currentTimeMillis()));
+            JSONObject prices = data.optJSONObject("prices");
+            return prices == null ? Double.NaN : numberOr(prices.opt(value), Double.NaN);
+        }
         if ("GOLD".equals(value) || "OIL".equals(value)) {
             JSONObject data = new JSONObject(httpGet(COMMODITY_BATCH_URL));
             String key = "GOLD".equals(value) ? "XAUUSD" : "USOIL";
@@ -1071,7 +1081,11 @@ public final class NativeNotificationChecker {
                 return new ArrayList<>(cached.candles);
             }
         }
-        String url = "USD".equals(asset) ? USD_CHART_HISTORY_URL : COIN_CHART_HISTORY_URL;
+        String url;
+        if ("USD".equals(asset)) url = USD_CHART_HISTORY_URL;
+        else if ("COIN".equals(asset)) url = COIN_CHART_HISTORY_URL;
+        else if ("SEKE".equals(asset) || "AUX18".equals(asset)) url = GLOBAL_ASSET_HISTORY_URL + "?symbol=" + asset;
+        else throw new Exception("Unsupported chart asset " + asset);
         String body = httpGet(url + (url.contains("?") ? "&" : "?") + "_matrix=" + System.currentTimeMillis());
         Object root = new JSONTokener(body).nextValue();
         JSONArray rows = findChartHistoryRows(root);
@@ -1111,7 +1125,7 @@ public final class NativeNotificationChecker {
             else { candle.high = Math.max(candle.high, price); candle.low = Math.min(candle.low, price); candle.close = price; }
         }
         List<TseCandle> result = new ArrayList<>(grouped.values());
-        if (result.size() < 2) throw new Exception(asset + " " + timeframe + " history has insufficient candles");
+        if (result.isEmpty()) throw new Exception(asset + " " + timeframe + " history has no valid candles");
         synchronized (CHART_ASSET_CANDLE_CACHE) {
             CHART_ASSET_CANDLE_CACHE.put(cacheKey, new ChartAssetCandleCache(now, result));
         }
@@ -1121,6 +1135,21 @@ public final class NativeNotificationChecker {
     private static void checkChartAssetSignalMatrixPair(Context context, SharedPreferences sp, int matrixIndex,
                                                           String asset, String timeframe) throws Exception {
         List<TseCandle> candles = fetchChartAssetCandles(asset, timeframe);
+        if ("SEKE".equals(asset) || "AUX18".equals(asset)) {
+            try {
+                JSONObject livePayload = new JSONObject(httpGet(GLOBAL_ASSET_PRICES_URL + "?t=" + System.currentTimeMillis()));
+                JSONObject prices = livePayload.optJSONObject("prices");
+                double livePrice = prices == null ? Double.NaN : numberOr(prices.opt(asset), Double.NaN);
+                if (isPositive(livePrice) && !candles.isEmpty()) {
+                    TseCandle last = candles.get(candles.size() - 1);
+                    last.high = Math.max(last.high, livePrice);
+                    last.low = Math.min(last.low, livePrice);
+                    last.close = livePrice;
+                }
+            } catch (Exception liveError) {
+                // Keep the most recent valid history close when the live quote is temporarily unavailable.
+            }
+        }
         int[] signals = calculateTseSignals(candles);
         String prefix = "matrix_" + matrixIndex + "_" + asset + "_" + timeframe + "_";
         String rfKey = prefix + "rf", kjKey = prefix + "kj", stKey = prefix + "st";
@@ -1133,7 +1162,8 @@ public final class NativeNotificationChecker {
         int oldRF = sp.getInt(rfKey, signals[0]);
         int oldKJ = sp.getInt(kjKey, signals[1]);
         int oldST = sp.getInt(stKey, signals[2]);
-        String title = "🔔 " + asset + " • " + timeframeLabel(timeframe) + " • #" + matrixIndex;
+        String assetLabel = "AUX18".equals(asset) ? "18XAU" : asset;
+        String title = "🔔 " + assetLabel + " • " + timeframeLabel(timeframe) + " • #" + matrixIndex;
         if (oldRF != signals[0]) notifyMatrixTransition(context, sp, rfKey, "Range Filter", signals[0], title);
         if (oldST != signals[2]) notifyMatrixTransition(context, sp, stKey, "Super Trend", signals[2], title);
         if (oldKJ != signals[1]) notifyMatrixTransition(context, sp, kjKey, "Kijun 288", signals[1], title);
@@ -1244,7 +1274,8 @@ public final class NativeNotificationChecker {
 
     private static void checkSignalMatrixPair(Context context, SharedPreferences sp, int matrixIndex, String coin, String timeframe) {
         try {
-            if ("USD".equalsIgnoreCase(coin) || "COIN".equalsIgnoreCase(coin)) {
+            if ("USD".equalsIgnoreCase(coin) || "COIN".equalsIgnoreCase(coin)
+                    || "SEKE".equalsIgnoreCase(coin) || "AUX18".equalsIgnoreCase(coin)) {
                 checkChartAssetSignalMatrixPair(context, sp, matrixIndex, coin.toUpperCase(Locale.ROOT), timeframe);
                 return;
             }

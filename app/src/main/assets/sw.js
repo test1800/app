@@ -1,4 +1,4 @@
-const CACHE_NAME = "financial-dashboard-v16";
+const CACHE_NAME = "financial-dashboard-v18";
 
 const STATIC_FILES = [
 
