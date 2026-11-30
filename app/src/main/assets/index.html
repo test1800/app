@@ -23075,7 +23075,7 @@ const alertButton=$("alerts");if(alertButton)alertButton.onclick=openManager;
   const isCryptoAssetName=value=>{
    const name=String(value||'').trim().toUpperCase().replace(/[^A-Z0-9]/g,'');
    if(!name)return false;
-   if(['USD','COIN','GLOBAL','GOLD','OIL','TSE','TSETMC','XAUUSD','USOIL'].includes(name))return false;
+   if(['USD','COIN','GLOBAL','GOLD','OIL','TSE','TSETMC','XAUUSD','USOIL','SEKE','AUX18','18XAU'].includes(name))return false;
    if(name.startsWith('TSE')||name.startsWith('TSETMC')||name.startsWith('GLOBAL'))return false;
    return true;
   };
@@ -23766,7 +23766,7 @@ async function rahLiveCommodity(item,generation){
   const pollMs=['SEKE','AUX18'].includes(String(item.symbol||'').toUpperCase())?120000:RAH_LIVE_REST_BACKUP_MS;
   rahLiveTimer=setInterval(()=>{if(generation!==rahLiveGeneration)return;void runActiveSymbolLive(item,generation)},pollMs);
  }
- function sendSymbolList(listId){const valid=['list1','list2','list3','list4','list5','list6'];listId=valid.includes(listId)?listId:'list1';const items=getSymbolCatalog('all');symbolCatalogCache=items;if(frame.contentWindow)frame.contentWindow.postMessage({type:'rahdata-symbol-list',group:listId,items,selectedKey:selectedListItems[listId]||''},'*')}
+ function sendSymbolList(listId){const valid=['list1','list2','list3','list4','list5','list6'];listId=valid.includes(listId)?listId:'list1';const items=getSymbolCatalog('all');symbolCatalogCache=items;const selected=String(selectedListItems[listId]||'');if(selected&&!items.some(item=>String(item.key)===selected)){selectedListItems[listId]=null;try{localStorage.setItem(selectedListStorageKey,JSON.stringify(selectedListItems))}catch{}}if(frame.contentWindow)frame.contentWindow.postMessage({type:'rahdata-symbol-list',group:listId,items,selectedKey:selectedListItems[listId]||''},'*')}
  function openCatalogSymbol(key,listId='list1'){const item=findSymbolCatalogItem(key);if(!item)return;openListPickerId=null;rememberListSelection(item,listId);sendSymbolTabState();if(item.type==='usd'){open('usd',null,listId);return;}if(item.type==='coin'){open('coin',null,listId);return;}open('symbol',item,listId)}
  function handleSymbolTabClick(listId){
   if(!Object.prototype.hasOwnProperty.call(selectedListItems,listId))listId='list1';
