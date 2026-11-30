@@ -7286,7 +7286,8 @@ h1 {
  function makeSnapshot(files,extra={}){const rows=[];for(const file of CORE_FILES){const text=files?.[file]?.raw||'[]';try{rows.push(...recordsFrom(text))}catch(e){console.warn('Invalid Record file',file,e)}}const raw=rows.map(row=>JSON.stringify(row)).join('\n')+(rows.length?'\n':'');return {raw,files,counts:countMap(raw),historySyncOk:true,cacheWriteOk:true,...extra}}
  async function refreshRemote(cached,{syncAll=false}={}){
   paint(3);const previous=cached?.files||{};const files={};let completed=0,failures=[];
-  await Promise.all(CORE_FILES.map(async file=>{try{files[file]=await fetchFile(file,previous[file])}catch(error){failures.push(String(error?.message||error));if(previous[file])files[file]=previous[file];else files[file]={raw:'[]',checkedAt:Date.now(),missing:true,failed:true}}finally{completed++;paint(5+completed/CORE_FILES.length*85)}}));
+  await Promise.all(CORE_FILES.map(async file=>{try{files[file]=await fetchFile(file,previous[file])}catch(error){failures.push(String(error?.message||error));if(previous[file])files[file]={...previous[file],refreshFailed:true};else files[file]={raw:'[]',checkedAt:Date.now(),missing:true,failed:true}}finally{completed++;paint(5+completed/CORE_FILES.length*85);
+   if(typeof window.__globalPulseRecordFileProgressUpdate==='function')window.__globalPulseRecordFileProgressUpdate('recordFiles',file,(files[file]?.failed||files[file]?.refreshFailed)?'failed':'downloaded')}}));
   const snapshot=makeSnapshot(files,{failures,updatedAt:Date.now()});syncTradeRecords(snapshot.raw);
   try{const drawingRows=memoRecords(snapshot.raw).filter(row=>row&&row.type==='drawings');if(drawingRows.length&&typeof window.__rahdataApplyDrawingRows==='function')window.__rahdataApplyDrawingRows(drawingRows,'remote')}catch(error){console.warn('Record-DWG remote sync failed',error)}
   // Import Record histories when their actual contents change, not on every
@@ -13953,7 +13954,8 @@ async function globalPulseImportCacheBackup(file){
    This is deliberately additive: each history source is merged into its existing
    IndexedDB store, never used to replace another source's records. */
 const GLOBAL_PULSE_HISTORY_WORKERS={
-    dollar:"https://financial-chart-history.rahdatair.workers.dev/history",
+    dollar:"https://financial-chart-history.rahdatair.workers.dev/",
+    dollarHistory:"https://financial-chart-history.rahdatair.workers.dev/history",
     coin:"https://coin-chart-history.info-intoken.workers.dev/history",
     crypto:"https://crypto-chart-history.ftara1398.workers.dev/history"
 };
@@ -13998,25 +14000,52 @@ async function globalPulseFetchHistoryWorker(url,label,timeoutMs=60000){
 async function globalPulseFetchOneSymbolHistory(symbol,timeoutMs=60000){
     const wanted=String(symbol||"").trim().toUpperCase();
     if(!wanted)throw new Error("Missing symbol");
+    // The Worker documents symbol history at /history?symbol=..., not /?symbol=...
     const url=GLOBAL_PULSE_HISTORY_WORKERS.crypto+"?symbol="+encodeURIComponent(wanted);
     const text=await globalPulseFetchHistoryWorker(url,wanted,timeoutMs);
     let rows;
     try{
-        const parsed=JSON.parse(String(text||"").replace(/^\\uFEFF/,"").trim());
-        if(Array.isArray(parsed)&&parsed.every(point=>Array.isArray(point)&&point.length>=2)){
-            return {type:"history",group:"GLOBAL",key:"global:"+wanted.toLowerCase(),symbol:wanted,name:wanted,count:parsed.length,precision:0,history:parsed.map(point=>[Number(point[0]),Number(point[1])]).filter(point=>Number.isFinite(point[0])&&point[0]>0&&Number.isFinite(point[1])&&point[1]>0)};
+        const parsed=JSON.parse(String(text||"").replace(/^\uFEFF/,"").trim());
+        const isPointArray=value=>Array.isArray(value)&&value.length>0&&value.every(point=>Array.isArray(point)&&point.length>=2);
+        if(isPointArray(parsed)){
+            const group=["XAUUSD","USOIL","SEKE","AUX18"].includes(wanted)?"GLOBAL":"CRYPTO";
+            const key=group==="GLOBAL"?({XAUUSD:"global:gold",USOIL:"global:oil",SEKE:"global:seke",AUX18:"global:aux18"}[wanted]):"crypto:"+wanted;
+            const history=parsed.map(point=>[Number(point[0]),Number(point[1])]).filter(point=>Number.isFinite(point[0])&&point[0]>0&&Number.isFinite(point[1])&&point[1]>0);
+            if(!history.length)throw new Error("History contains no valid price points");
+            return {type:"history",group,key,symbol:wanted,name:wanted,count:history.length,precision:0,history};
         }
         rows=globalPulseParseHistorySourceRows(text);
+        // Some Worker deployments wrap the record in data/result/record.
+        for(const candidate of [parsed?.data,parsed?.result,parsed?.record]){
+            if(candidate&&typeof candidate==="object"&&Array.isArray(candidate.history))rows.push(candidate);
+        }
     }catch(error){throw new Error("Invalid history response for "+wanted+": "+String(error?.message||error))}
-    const record=rows.find(row=>row&&row.type==="history"&&Array.isArray(row.history)&&String(row.symbol||"").trim().toUpperCase()===wanted);
-    if(!record)throw new Error("No valid history record for "+wanted);
-    if(!record.key)throw new Error("History record has no chart key for "+wanted);
-    return record;
+    const record=rows.find(row=>row&&Array.isArray(row.history)&&String(row.symbol||row.asset||row.name||"").trim().toUpperCase()===wanted)
+        ||rows.find(row=>row&&Array.isArray(row.history)&&String(row.key||row.id||"").toUpperCase().endsWith(":"+wanted));
+    if(!record)throw new Error("No valid history record for "+wanted+" (Worker response did not contain a matching symbol history)");
+    const group=["XAUUSD","USOIL","SEKE","AUX18"].includes(wanted)?"GLOBAL":"CRYPTO";
+    const fallbackKey=group==="GLOBAL"?({XAUUSD:"global:gold",USOIL:"global:oil",SEKE:"global:seke",AUX18:"global:aux18"}[wanted]):"crypto:"+wanted;
+    const history=record.history.map(point=>Array.isArray(point)?[Number(point[0]),Number(point[1])]:[Number(point?.t??point?.time??point?.timestamp),Number(point?.v??point?.value??point?.close)]).filter(point=>Number.isFinite(point[0])&&point[0]>0&&Number.isFinite(point[1])&&point[1]>0);
+    if(!history.length)throw new Error("History record for "+wanted+" contains no valid price points");
+    return {...record,type:"history",group:String(record.group||group).toUpperCase(),key:String(record.key||record.id||fallbackKey),symbol:wanted,name:String(record.name||wanted),count:history.length,history};
 }
 
 async function globalPulseRefreshAllHistorySources(extraSymbols=[]){
     const progress=(value,state="auto")=>{if(typeof window.__setFinancialRecordProgress==="function")window.__setFinancialRecordProgress(value,state)};
-    const result={financialRecord:0,dollar:0,coin:0,crypto:0,tse:0,failures:[],failedSymbols:[]};
+    const result={financialRecord:0,dollar:0,coin:0,crypto:0,tse:0,failures:[],failedSymbols:[],failedSources:[],sourceProgress:{completed:0,total:35,failed:0,recordFiles:0,financialWorkers:0,cryptoSymbols:0}};
+    const sourceAdvance=(kind,label,status="downloaded")=>{
+        result.sourceProgress.completed++;
+        if(status==="failed")result.sourceProgress.failed=(result.sourceProgress.failed||0)+1;
+        if(kind==="recordFiles")result.sourceProgress.recordFiles++;
+        else if(kind==="financialWorkers")result.sourceProgress.financialWorkers++;
+        else if(kind==="cryptoSymbols")result.sourceProgress.cryptoSymbols++;
+        if(typeof window.__globalPulseDownloadProgressUpdate==="function")window.__globalPulseDownloadProgressUpdate({
+            phase:"Downloading all chart-history sources",completed:result.sourceProgress.completed,
+            total:result.sourceProgress.total,downloaded:result.sourceProgress.completed,
+            last:label+" — "+status,breakdown:{...result.sourceProgress}
+        });
+    };
+    window.__globalPulseRecordFileProgressUpdate=sourceAdvance;
     progress(2,"auto");
     try{if(typeof window.__rahdataSyncTSERecordFile==='function')result.tse=await window.__rahdataSyncTSERecordFile(true)}catch(error){result.failures.push('TSE Record: '+String(error?.message||error));console.warn('TSE Record sync failed',error)}
     try{
@@ -14034,23 +14063,23 @@ async function globalPulseRefreshAllHistorySources(extraSymbols=[]){
         else result.financialRecord=globalPulseParseFinancialRecordRows(snapshot.raw).filter(row=>row&&row.type==="history"&&Array.isArray(row.history)).reduce((sum,row)=>sum+row.history.length,0);
     }catch(error){result.failures.push("Record files: "+String(error?.message||error));console.warn("Manual split Record refresh failed",error)}
     progress(25,"auto");
-    let completed=0;
-    const advance=()=>{completed++;progress(25+Math.min(1,completed/14)*23,"auto")};
     const jobs=[
+        (async()=>{
+            // The Worker root is a health/status endpoint, not a chart-history
+            // endpoint. It may not allow browser CORS requests and does not return
+            // history rows, so do not treat it as a failed chart download.
+            // Keep its slot in the 35-item progress total for a clear audit trail.
+            sourceAdvance("financialWorkers","Financial history Worker root","status endpoint — no history download required");
+        })(),
         (async()=>{try{
-            const text=await globalPulseFetchHistoryWorker(GLOBAL_PULSE_HISTORY_WORKERS.dollar,"USD");
+            const text=await globalPulseFetchHistoryWorker(GLOBAL_PULSE_HISTORY_WORKERS.dollarHistory,"USD history");
             const record=globalPulseHistoryRecordFromWorker(text,"USD","dollar","USD");
             const config=GLOBAL_PULSE_CACHE_HISTORY_DATABASES.find(x=>x.key==="dollar");
-            result.dollar=config?await globalPulseMergeNumericHistory(config,[record]):0;
-        }catch(error){result.failures.push("USD Worker: "+String(error?.message||error));console.warn("USD history Worker sync failed",error)}finally{advance()}})(),
-        (async()=>{try{
-            const text=await globalPulseFetchHistoryWorker(GLOBAL_PULSE_HISTORY_WORKERS.coin,"COIN");
-            const record=globalPulseHistoryRecordFromWorker(text,"COIN","coin","COIN");
-            const config=GLOBAL_PULSE_CACHE_HISTORY_DATABASES.find(x=>x.key==="coin");
-            result.coin=config?await globalPulseMergeNumericHistory(config,[record]):0;
-        }catch(error){result.failures.push("COIN Worker: "+String(error?.message||error));console.warn("COIN history Worker sync failed",error)}finally{advance()}})(),
+            result.dollar+=config?await globalPulseMergeNumericHistory(config,[record]):0;
+        }catch(error){result.failures.push("Financial history Worker /history: "+String(error?.message||error));result.failedSources.push("Financial history Worker /history")}finally{sourceAdvance("financialWorkers","Financial history Worker /history",result.failedSources.includes("Financial history Worker /history")?"failed":"downloaded")}})(),
         (async()=>{
             const symbols=Array.from(new Set(["ADA","AVAX","BNB","BTC","DOGE","ETH","GRAM","POL","SOL","TRX","XAUUSD","USOIL","SEKE","AUX18",...(Array.isArray(extraSymbols)?extraSymbols:[])].map(x=>String(x||"").trim().toUpperCase()).filter(Boolean)));
+            result.sourceProgress.total=21+symbols.length;
             // Download Worker symbols in small batches. The old all-at-once burst
             // could saturate the request queue and make every long history request
             // expire together. Retry each symbol independently and persist each
@@ -14086,11 +14115,10 @@ async function globalPulseRefreshAllHistorySources(extraSymbols=[]){
                         result.failedSymbols.push(symbol);
                         console.warn("Symbol history Worker sync failed after retries",symbol,lastError);
                     }
-                    if(typeof window.__globalPulseDownloadProgressUpdate==="function")window.__globalPulseDownloadProgressUpdate({symbol,status:record&& !result.failedSymbols.includes(symbol)?"downloaded":"failed",completed:loaded+result.failedSymbols.length,total:symbols.length,downloaded:loaded});
-                    advance();
+                    sourceAdvance("cryptoSymbols",symbol,record&&!result.failedSymbols.includes(symbol)?"downloaded":"failed");
                 }
             };
-            if(typeof window.__globalPulseDownloadProgressUpdate==="function")window.__globalPulseDownloadProgressUpdate({phase:"Downloading symbol histories",completed:0,total:symbols.length,downloaded:0});
+            if(typeof window.__globalPulseDownloadProgressUpdate==="function")window.__globalPulseDownloadProgressUpdate({phase:"Downloading crypto symbol histories",completed:result.sourceProgress.completed,total:result.sourceProgress.total,downloaded:result.sourceProgress.completed});
             await Promise.all(Array.from({length:workerCount},()=>downloadWorker()));
             if(loaded!==symbols.length)result.failures.push("Symbol history incomplete: "+loaded+"/"+symbols.length+" symbols loaded");
         })()
@@ -14099,6 +14127,7 @@ async function globalPulseRefreshAllHistorySources(extraSymbols=[]){
     try{if(typeof compactAllSymbolChartCaches==="function")await compactAllSymbolChartCaches()}catch(error){result.failures.push("CRYPTO cache compaction: "+String(error?.message||error))}
     progress(result.failures.length?100:100,result.failures.length?"error":"complete");
     result.ok=result.failures.length===0;
+    window.__globalPulseRecordFileProgressUpdate=null;
     return result;
 }
 window.__rahdataRefreshAllChartHistory=globalPulseRefreshAllHistorySources;
@@ -14112,11 +14141,14 @@ function globalPulseShowDownloadProgress(){
     const overlay=document.createElement("div");overlay.id="globalPulseDownloadProgress";
     overlay.style.cssText="position:fixed;inset:0;z-index:99999;background:#0009;display:flex;align-items:center;justify-content:center;padding:14px";
     const panel=document.createElement("div");panel.style.cssText="width:min(440px,94vw);background:#151b27;color:#e5e7eb;border:1px solid #46536a;border-radius:12px;padding:18px;box-shadow:0 12px 40px #0009;font:13px Arial,sans-serif";
-    panel.innerHTML='<div style="font-size:16px;font-weight:700;margin-bottom:8px">Downloading chart history</div><div id="gpd-phase" style="color:#aebbd0;margin-bottom:14px">Preparing download…</div><div style="display:flex;justify-content:space-between;gap:12px;margin-bottom:7px"><span id="gpd-count">0 / 14 symbol histories downloaded</span><strong id="gpd-percent">0%</strong></div><div style="height:9px;background:#293548;border-radius:9px;overflow:hidden"><div id="gpd-bar" style="height:100%;width:0%;background:#3b82f6;transition:width .2s"></div></div><div style="display:flex;justify-content:space-between;color:#9eabc0;margin-top:12px"><span>Elapsed time</span><strong id="gpd-time">00:00</strong></div><div id="gpd-last" style="color:#aebbd0;margin-top:8px;min-height:18px">Waiting for Worker responses…</div>';
+    panel.innerHTML='<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px"><div style="font-size:16px;font-weight:700">Downloading chart history</div><button id="gpd-close" type="button" aria-label="Close download progress" title="Close" style="flex:0 0 32px;width:32px;height:32px;border:1px solid #526078;border-radius:8px;background:#263244;color:#fff;font-size:22px;line-height:1;cursor:pointer">×</button></div><div id="gpd-phase" style="color:#aebbd0;margin-bottom:14px">Preparing download…</div><div style="display:flex;justify-content:space-between;gap:12px;margin-bottom:7px"><span id="gpd-count">0 / 35 source items completed</span><strong id="gpd-percent">0%</strong></div><div style="height:9px;background:#293548;border-radius:9px;overflow:hidden"><div id="gpd-bar" style="height:100%;width:0%;background:#3b82f6;transition:width .2s"></div></div><div style="display:flex;justify-content:space-between;color:#9eabc0;margin-top:12px"><span>Elapsed time</span><strong id="gpd-time">00:00</strong></div><div id="gpd-last" style="color:#aebbd0;margin-top:8px;min-height:18px">Waiting for Worker responses…</div>';
     overlay.appendChild(panel);document.body.appendChild(overlay);
-    const state={started:Date.now(),completed:0,total:14,downloaded:0,phase:"Preparing download",last:"Waiting for Worker responses…",timer:null};
+    panel.querySelector('#gpd-close').addEventListener('click',globalPulseCloseDownloadProgress);
+    panel.querySelector('#gpd-close').addEventListener('keydown',e=>{if(e.key==='Escape')globalPulseCloseDownloadProgress()});
+    overlay.addEventListener('click',e=>{if(e.target===overlay)globalPulseCloseDownloadProgress()});
+    const state={started:Date.now(),completed:0,total:35,downloaded:0,phase:"Preparing download",last:"Waiting for Worker responses…",timer:null};
     const render=()=>{const elapsed=Math.floor((Date.now()-state.started)/1000),mm=String(Math.floor(elapsed/60)).padStart(2,'0'),ss=String(elapsed%60).padStart(2,'0'),pct=state.total?Math.min(100,Math.round(state.completed/state.total*100)):0;
-        const q=id=>panel.querySelector('#gpd-'+id);q('phase').textContent=state.phase;q('count').textContent=state.downloaded+' / '+state.total+' symbol histories downloaded';q('percent').textContent=pct+'%';q('bar').style.width=pct+'%';q('time').textContent=mm+':'+ss;q('last').textContent=state.last;};
+        const q=id=>panel.querySelector('#gpd-'+id);q('phase').textContent=state.phase;q('count').textContent=state.completed+' / '+state.total+' source items completed';q('percent').textContent=pct+'%';q('bar').style.width=pct+'%';q('time').textContent=mm+':'+ss;q('last').textContent=state.last;};
     state.update=data=>{if(data.phase)state.phase=data.phase;if(Number.isFinite(data.total))state.total=data.total;if(Number.isFinite(data.completed))state.completed=data.completed;if(Number.isFinite(data.downloaded))state.downloaded=data.downloaded;if(data.symbol)state.last=data.symbol+' — '+(data.status==='downloaded'?'downloaded':data.status==='failed'?'failed':'processing');render()};
     state.timer=setInterval(render,500);globalPulseDownloadProgressState=state;window.__globalPulseDownloadProgressUpdate=state.update;render();return state;
 }
@@ -14125,10 +14157,10 @@ function globalPulseCloseDownloadProgress(){const state=globalPulseDownloadProgr
 // Keep the download report and its failed-symbol selection alive until the user
 // closes it or reloads the page. Retrying selected rows must not restart the
 // full download pipeline or touch symbols that succeeded previously.
-async function globalPulseRetryFailedWorkerSymbols(symbols){
+async function globalPulseRetryFailedWorkerSymbols(symbols,onProgress){
     const unique=Array.from(new Set((symbols||[]).map(x=>String(x||"").trim().toUpperCase()).filter(Boolean)));
     const result={requested:unique.length,loaded:[],failures:[]};
-    let cursor=0;
+    let cursor=0,finished=0;
     const worker=async()=>{while(cursor<unique.length){const symbol=unique[cursor++];let record=null,lastError=null;
         for(let attempt=0;attempt<3&&!record;attempt++){
             try{record=await globalPulseFetchOneSymbolHistory(symbol,60000)}
@@ -14136,30 +14168,49 @@ async function globalPulseRetryFailedWorkerSymbols(symbols){
         }
         if(record){try{await globalPulseMergeSymbolHistory([record]);result.loaded.push(symbol)}catch(error){result.failures.push(symbol+" cache write: "+String(error?.message||error))}}
         else result.failures.push(symbol+": "+String(lastError?.message||lastError||"Request failed"));
+        finished++;if(typeof onProgress==="function")onProgress({completed:finished,total:unique.length,symbol,status:record?"downloaded":"failed"});
     }};
     await Promise.all(Array.from({length:Math.min(3,unique.length)},()=>worker()));
     try{if(typeof compactAllSymbolChartCaches==="function")await compactAllSymbolChartCaches()}catch(error){result.failures.push("Cache compaction: "+String(error?.message||error))}
     return result;
 }
+function globalPulseShowDownloadComplete(sync){
+    const old=document.getElementById("globalPulseDownloadComplete");if(old)old.remove();
+    const overlay=document.createElement("div");overlay.id="globalPulseDownloadComplete";
+    overlay.style.cssText="position:fixed;inset:0;z-index:100001;background:#0009;display:flex;align-items:center;justify-content:center;padding:14px";
+    const panel=document.createElement("div");panel.style.cssText="width:min(440px,94vw);background:#151b27;color:#e5e7eb;border:1px solid #28734b;border-radius:12px;padding:20px;box-shadow:0 12px 40px #0009;font:14px Arial,sans-serif;text-align:center";
+    const total=Number(sync?.sourceProgress?.total||35),completed=Number(sync?.sourceProgress?.completed||total);
+    panel.innerHTML='<div style="font-size:34px;color:#4ade80;margin-bottom:8px">✓</div><h3 style="font-size:19px;margin:0 0 10px">Download completed successfully</h3><p style="color:#cbd5e1;line-height:1.7;margin:0 0 10px">All chart-history sources were downloaded and saved. You can close this message; no retry is needed.</p>';
+    const count=document.createElement("p");count.textContent="Completed: "+completed+" / "+total+" items · Failed: 0";count.style.cssText="color:#4ade80;font-weight:700;margin:0 0 16px";panel.appendChild(count);
+    const close=document.createElement("button");close.type="button";close.textContent="Close";close.style.cssText="padding:9px 22px;border:0;border-radius:7px;background:#15803d;color:white;font-weight:700;cursor:pointer";close.addEventListener("click",()=>overlay.remove());panel.appendChild(close);
+    overlay.appendChild(panel);overlay.addEventListener("click",e=>{if(e.target===overlay)overlay.remove()});document.body.appendChild(overlay);
+}
+
 function globalPulseShowDownloadFailureReport(sync){
     const old=document.getElementById("globalPulseDownloadFailureReport");if(old)old.remove();
     const overlay=document.createElement("div");overlay.id="globalPulseDownloadFailureReport";
     overlay.style.cssText="position:fixed;inset:0;z-index:100000;background:#0009;display:flex;align-items:center;justify-content:center;padding:14px";
     const panel=document.createElement("div");panel.style.cssText="width:min(560px,96vw);max-height:82vh;overflow:auto;background:#151b27;color:#e5e7eb;border:1px solid #46536a;border-radius:12px;padding:16px;box-shadow:0 12px 40px #0009;font:13px Arial,sans-serif";
-    const title=document.createElement("h3");title.textContent="Download Report — Failed Items";title.style.cssText="margin:0 0 10px;font-size:16px";panel.appendChild(title);
+    const header=document.createElement("div");header.style.cssText="display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 10px";
+    const title=document.createElement("h3");title.textContent="Download Report — Failed Items";title.style.cssText="margin:0;font-size:16px";header.appendChild(title);
+    const headerClose=document.createElement("button");headerClose.type="button";headerClose.textContent="×";headerClose.setAttribute("aria-label","Close failed items report");headerClose.title="Close";headerClose.style.cssText="flex:0 0 32px;width:32px;height:32px;border:1px solid #526078;border-radius:8px;background:#263244;color:#fff;font-size:22px;line-height:1;cursor:pointer";headerClose.addEventListener("click",()=>overlay.remove());header.appendChild(headerClose);panel.appendChild(header);
     const note=document.createElement("p");note.textContent="Select only the symbols that failed and retry them. Successfully downloaded symbols will not be downloaded again.";note.style.cssText="line-height:1.8;color:#b8c2d3;margin:0 0 12px";panel.appendChild(note);
     const list=document.createElement("div");list.style.cssText="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:10px 0 14px";
     const failed=Array.from(new Set(sync.failedSymbols||[]));
     failed.forEach(symbol=>{const label=document.createElement("label");label.style.cssText="display:flex;align-items:center;gap:8px;padding:9px;border:1px solid #344258;border-radius:7px";const input=document.createElement("input");input.type="checkbox";input.value=symbol;input.checked=true;input.className="global-pulse-retry-symbol";const span=document.createElement("span");span.textContent=symbol;label.append(input,span);list.appendChild(label)});
     if(failed.length)panel.appendChild(list);
     const other=(sync.failures||[]).filter(x=>!String(x).startsWith("Symbol history Worker:")&&!String(x).startsWith("Symbol history incomplete:"));
+    if(sync.sourceProgress){const failedCount=Number(sync.sourceProgress.failed||0);const successCount=Math.max(0,Number(sync.sourceProgress.completed||0)-failedCount);const summary=document.createElement("p");summary.textContent="Download stage finished: "+sync.sourceProgress.completed+" / "+sync.sourceProgress.total+" items processed. Successful: "+successCount+" · Failed: "+failedCount+" (19 GitHub Record files, 1 financial-history dataset + 1 status check, 14 crypto symbols).";summary.style.cssText="color:#9fb4d0;margin:0 0 10px";panel.appendChild(summary)}
     if(other.length){const details=document.createElement("pre");details.textContent=other.join("\n");details.style.cssText="white-space:pre-wrap;overflow-wrap:anywhere;color:#f0b7a8;background:#241d22;padding:9px;border-radius:7px;max-height:120px;overflow:auto";panel.appendChild(details)}
+    const retryProgress=document.createElement("div");retryProgress.style.cssText="margin:10px 0 8px;display:none";
+    retryProgress.innerHTML='<div style="display:flex;justify-content:space-between;color:#aebbd0;margin-bottom:6px"><span>Retry progress</span><strong class="gpr-count">0 / 0</strong></div><div style="height:8px;background:#293548;border-radius:8px;overflow:hidden"><div class="gpr-bar" style="height:100%;width:0%;background:#3b82f6;transition:width .2s"></div></div><div class="gpr-last" style="color:#aebbd0;margin-top:6px;min-height:16px"></div>';
+    panel.appendChild(retryProgress);
     const status=document.createElement("div");status.style.cssText="color:#fbbf24;min-height:20px;margin:8px 0";panel.appendChild(status);
     const actions=document.createElement("div");actions.style.cssText="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap";
     const retry=document.createElement("button");retry.type="button";retry.textContent="Retry Selected";retry.style.cssText="padding:9px 12px;border:0;border-radius:7px;background:#2563eb;color:white;font-weight:700;cursor:pointer";
     const close=document.createElement("button");close.type="button";close.textContent="Close";close.style.cssText="padding:9px 12px;border:1px solid #526078;border-radius:7px;background:#263244;color:white;cursor:pointer";
     retry.disabled=!failed.length;
-    retry.addEventListener("click",async()=>{const selected=Array.from(panel.querySelectorAll(".global-pulse-retry-symbol:checked")).map(x=>x.value);if(!selected.length){status.textContent="Select at least one symbol.";return}retry.disabled=true;close.disabled=true;status.textContent="Retrying: "+selected.join(", ");try{const r=await globalPulseRetryFailedWorkerSymbols(selected);await globalPulseExportCacheBackup();const remaining=failed.filter(x=>!r.loaded.includes(x));panel.querySelectorAll(".global-pulse-retry-symbol").forEach(input=>{if(r.loaded.includes(input.value)){input.checked=false;input.disabled=true;input.parentElement.style.opacity=".45"}});status.textContent="Downloaded: "+(r.loaded.join(", ")||"None")+(r.failures.length?" | Failed: "+r.failures.join("; "):"");if(!remaining.length&&!r.failures.length){const done=document.createElement("p");done.textContent="All selected symbols were downloaded successfully.";done.style.color="#4ade80";panel.insertBefore(done,status)} }catch(error){status.textContent="Error: "+String(error?.message||error)}finally{retry.disabled=false;close.disabled=false}});
+    retry.addEventListener("click",async()=>{const selected=Array.from(panel.querySelectorAll(".global-pulse-retry-symbol:checked")).map(x=>x.value);if(!selected.length){status.textContent="Select at least one symbol.";return}retry.disabled=true;close.disabled=true;status.textContent="Retrying: "+selected.join(", ");try{retryProgress.style.display="block";const r=await globalPulseRetryFailedWorkerSymbols(selected,p=>{retryProgress.querySelector(".gpr-count").textContent=p.completed+" / "+p.total;retryProgress.querySelector(".gpr-bar").style.width=(p.total?Math.round(p.completed/p.total*100):0)+"%";retryProgress.querySelector(".gpr-last").textContent=p.symbol+" — "+p.status});await globalPulseExportCacheBackup();panel.querySelectorAll(".global-pulse-retry-symbol").forEach(input=>{if(r.loaded.includes(input.value)){input.checked=false;input.disabled=true;input.parentElement.style.opacity=".45"}});const unresolved=Array.from(panel.querySelectorAll(".global-pulse-retry-symbol")).filter(input=>!input.disabled);status.textContent="Downloaded in this retry: "+(r.loaded.join(", ")||"None")+(r.failures.length?" | Still failed: "+r.failures.join("; "):"");if(!unresolved.length&&!r.failures.length&&!other.length){overlay.remove();globalPulseShowDownloadComplete({sourceProgress:{completed:Number(sync.sourceProgress?.total||35),total:Number(sync.sourceProgress?.total||35)}})}else if(!unresolved.length&&!r.failures.length){status.textContent="All failed symbols were recovered. Review the remaining source errors above."} }catch(error){status.textContent="Error: "+String(error?.message||error)}finally{retry.disabled=false;close.disabled=false}});
     close.addEventListener("click",()=>overlay.remove());actions.append(retry,close);panel.appendChild(actions);overlay.appendChild(panel);overlay.addEventListener("click",e=>{if(e.target===overlay)overlay.remove()});document.body.appendChild(overlay);
 }
 
@@ -14189,6 +14240,7 @@ function initGlobalPulseCacheBackupControls(){
             globalPulseCloseDownloadProgress();
             showCompleted(exportBtn);
             if(sync.failures.length){globalPulseShowDownloadFailureReport(sync);}
+            else{globalPulseShowDownloadComplete(sync);}
         }catch(error){console.error(error);globalPulseCloseDownloadProgress();restoreIcon(exportBtn);alert(`Cache download failed: ${error.message||error}`);}
         finally{exportBtn.disabled=false;}
     });
