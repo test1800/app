@@ -148,6 +148,10 @@ public class MainActivity extends Activity {
                     || "CoinChartHistory.json".equals(fileName)
                     || (fileName.startsWith("FinancialRecord-") && fileName.endsWith(".json")
                     && fileName.matches("FinancialRecord-[A-Za-z0-9._-]+\\.json"))
+                    // Split cache exports use names such as Record-dollar.json and Record-BTC.json.
+                    // These were rejected on Android even though desktop browser downloads worked.
+                    || (fileName.startsWith("Record-") && fileName.endsWith(".json")
+                    && fileName.matches("Record-[A-Za-z0-9._-]+\\.json"))
                     || (fileName.startsWith("financial-dashboard-cache-") && fileName.endsWith(".json")
                     && fileName.matches("[A-Za-z0-9._-]+"));
             if (!allowedName) return "ERROR: Unsupported file name";
