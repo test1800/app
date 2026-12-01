@@ -163,6 +163,8 @@ public class NetworkMonitorService extends Service {
                 .apply();
 
         registerNetworkCallback();
+        // Native chat socket remains active when the WebView is paused or destroyed.
+        NativeChatMonitor.start(this);
         dashboardHandler.postDelayed(dashboardRefreshRunnable, 10_000L);
         // Start immediately; do not wait for the first 10-second dashboard tick.
         signalMatrixHandler.post(signalMatrixRefreshRunnable);
@@ -283,6 +285,7 @@ public class NetworkMonitorService extends Service {
         cryptoSignalHandler.removeCallbacksAndMessages(null);
         crossoverHandler.removeCallbacksAndMessages(null);
         scheduleNotificationHandler.removeCallbacksAndMessages(null);
+        NativeChatMonitor.stop();
         if (connectivityManager != null && networkCallback != null && registered) {
             try {
                 connectivityManager.unregisterNetworkCallback(networkCallback);
