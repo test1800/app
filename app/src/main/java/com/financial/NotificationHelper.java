@@ -37,6 +37,7 @@ public final class NotificationHelper {
     public static final String CHANNEL_GLOBAL = CHANNEL_PREFIX + "global_v2";
     public static final String CHANNEL_FEAR_GREED = CHANNEL_PREFIX + "fear_greed_v2";
     public static final String CHANNEL_APP_ERROR = CHANNEL_PREFIX + "app_error_v3";
+    public static final String CHANNEL_CHAT = CHANNEL_PREFIX + "chat_v1";
 
 
     // Delay, on, off, on, off, on
@@ -93,6 +94,9 @@ public final class NotificationHelper {
         );
         manager.createNotificationChannel(
                 createChannel(context, CHANNEL_APP_ERROR, "Application Error", R.raw.babyding, true)
+        );
+        manager.createNotificationChannel(
+                createChannel(context, CHANNEL_CHAT, "Global Chat Messages", R.raw.babyding, true)
         );
 
         // Remove every older/duplicate channel so Android Settings does not
@@ -188,6 +192,7 @@ public final class NotificationHelper {
             return CHANNEL_GLOBAL;
         }
         if ("FEAR_GREED".equalsIgnoreCase(type)) return CHANNEL_FEAR_GREED;
+        if ("CHAT".equalsIgnoreCase(type)) return CHANNEL_CHAT;
 
         // Application errors and monitor/internet notifications are kept in
         // the final application-level category so there are never extra

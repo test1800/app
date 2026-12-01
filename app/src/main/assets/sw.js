@@ -1,4 +1,4 @@
-const CACHE_NAME = "financial-dashboard-v23";
+const CACHE_NAME = "financial-dashboard-v24";
 
 const STATIC_FILES = [
 
@@ -609,7 +609,7 @@ self.addEventListener(
         const tag =
             payload.tag ||
 
-            `financial-dashboard-${Date.now()}`;
+            (payload.notificationType === "CHAT" ? "crypto-signal-chat-unread" : `financial-dashboard-${Date.now()}`);
 
 
 
@@ -663,7 +663,9 @@ self.addEventListener(
                 notificationType:
                     payload.notificationType ||
 
-                    "USD"
+                    "USD",
+
+                chatUnreadCount: payload.unreadCount || 0
 
             }
 
