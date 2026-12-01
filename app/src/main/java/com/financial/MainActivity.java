@@ -3,6 +3,7 @@ package com.financial;
 import android.Manifest;
 import android.app.Activity;
 import android.content.Context;
+import android.content.ClipData;
 import android.content.ContentValues;
 import android.content.ContentResolver;
 import android.net.Uri;
@@ -967,7 +968,11 @@ public class MainActivity extends Activity {
                 intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
                         "application/json", "text/json", "application/octet-stream", "*/*"
                 });
-                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                // The web input has the multiple attribute. Android's document
+                // picker must also be explicitly put into multi-select mode.
+                intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
                 try {
                     startActivityForResult(intent, GLOBAL_BACKUP_FILE_REQUEST);
                     return true;
@@ -1108,8 +1113,21 @@ public class MainActivity extends Activity {
         if (requestCode == GLOBAL_BACKUP_FILE_REQUEST) {
             if (pendingFileChooserCallback != null) {
                 Uri[] results = null;
-                if (resultCode == RESULT_OK && data != null && data.getData() != null) {
-                    results = new Uri[]{data.getData()};
+                if (resultCode == RESULT_OK && data != null) {
+                    java.util.LinkedHashSet<Uri> selectedUris = new java.util.LinkedHashSet<>();
+                    ClipData clipData = data.getClipData();
+                    if (clipData != null) {
+                        for (int i = 0; i < clipData.getItemCount(); i++) {
+                            Uri uri = clipData.getItemAt(i).getUri();
+                            if (uri != null) selectedUris.add(uri);
+                        }
+                    }
+                    // Some Android document providers return a single URI in
+                    // data.getData() even when multi-select was requested.
+                    if (data.getData() != null) selectedUris.add(data.getData());
+                    if (!selectedUris.isEmpty()) {
+                        results = selectedUris.toArray(new Uri[0]);
+                    }
                 }
                 pendingFileChooserCallback.onReceiveValue(results);
                 pendingFileChooserCallback = null;
