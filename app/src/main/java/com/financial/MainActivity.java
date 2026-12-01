@@ -198,11 +198,17 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void showNotification(String type, String title, String message) {
-            // WebView is allowed to publish notifications only while the Activity
-            // is actually resumed AND the app PIN is unlocked. During pause/stop
-            // the native engine is the sole owner. This closes the race window
-            // where WebView could publish while the native checker was taking over.
-            if (!MainActivity.isActivityResumed() || MainActivity.isAppLocked(context)) {
+            // Chat messages are also delivered while the WebView is minimized.
+            // The chat WebSocket remains owned by this page during onPause, so
+            // rejecting CHAT here would silently discard exactly those alerts.
+            // Other dashboard notification producers retain the foreground-only
+            // rule to avoid duplicate alerts from the native background engine.
+            boolean chatNotification = "CHAT".equalsIgnoreCase(type);
+            // Chat alerts must be delivered even when the dashboard is locked,
+            // minimized, or the WebView is not the currently visible screen.
+            // The PIN gate protects app content; it must not silence incoming chat.
+            if (!chatNotification && (!MainActivity.isActivityResumed()
+                    || MainActivity.isAppLocked(context))) {
                 return;
             }
 

@@ -242,7 +242,8 @@ public final class NotificationHelper {
                         || "BUY".equalsIgnoreCase(type)
                         || "SELL".equalsIgnoreCase(type)
                         || "CRYPTO_SIGNAL".equalsIgnoreCase(type);
-        if (!ongoing && !criticalMarketAlert && isBurstBlocked(context)) {
+        boolean chatMessage = "CHAT".equalsIgnoreCase(type);
+        if (!ongoing && !criticalMarketAlert && !chatMessage && isBurstBlocked(context)) {
             return;
         }
 
@@ -266,7 +267,7 @@ public final class NotificationHelper {
                 .setOnlyAlertOnce(ongoing)
                 .setCategory(ongoing
                         ? Notification.CATEGORY_SERVICE
-                        : Notification.CATEGORY_EVENT)
+                        : (chatMessage ? Notification.CATEGORY_MESSAGE : Notification.CATEGORY_EVENT))
                 .setPriority(ongoing
                         ? Notification.PRIORITY_LOW
                         : Notification.PRIORITY_HIGH)
@@ -274,7 +275,8 @@ public final class NotificationHelper {
 
         // Signal Matrix notifications open the app when tapped, including
         // notifications generated while the app is closed/backgrounded.
-        if (!ongoing && ("SIGNAL_MATRIX".equalsIgnoreCase(type)
+        if (!ongoing && (chatMessage
+                || "SIGNAL_MATRIX".equalsIgnoreCase(type)
                 || "RFKJ".equalsIgnoreCase(type))) {
             Intent openAppIntent = new Intent(context, MainActivity.class);
             openAppIntent.addFlags(
@@ -290,7 +292,7 @@ public final class NotificationHelper {
 
             PendingIntent contentIntent = PendingIntent.getActivity(
                     context,
-                    4181,
+                    chatMessage ? 4182 : 4181,
                     openAppIntent,
                     pendingFlags
             );
@@ -437,6 +439,7 @@ public final class NotificationHelper {
     }
 
     private static int soundForType(String type) {
+        if ("CHAT".equalsIgnoreCase(type)) return R.raw.babyding;
         if ("BUY".equalsIgnoreCase(type)) return R.raw.buy;
         if ("SELL".equalsIgnoreCase(type)) return R.raw.sell;
         if ("RFKJ_BLUE".equalsIgnoreCase(type)) return R.raw.matrisabi;

@@ -1,4 +1,4 @@
-const CACHE_NAME = "financial-dashboard-v24";
+const CACHE_NAME = "financial-dashboard-v25";
 
 const STATIC_FILES = [
 
@@ -22,6 +22,7 @@ const STATIC_FILES = [
     "./file/matrissefid.mp3",
     "./file/Crossover.mp3",
     "./file/global.mp3",
+    "./file/babyding.mp3",
 
 ];
 
