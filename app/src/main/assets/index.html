@@ -7370,8 +7370,50 @@ const API_DIAGNOSTIC_LIMIT = 100;
 let apiActiveRequests = 0;
 const apiRequestQueue = [];
 const apiInFlightRequests = new Map();
+// Shared short-lived response cache. It is intentionally in-memory: large candle
+// payloads are not written to localStorage and POST/command requests never enter it.
+const apiResponseCache = new Map();
+const API_RESPONSE_CACHE_MAX_ENTRIES = 250;
 const apiDiagnosticLog = [];
 let apiNonIdempotentRequestSequence = 0;
+
+function apiCachePolicy(url) {
+    let parsed;
+    try { parsed = new URL(String(url), location.href); } catch (e) { return null; }
+    const path = `${parsed.hostname}${parsed.pathname}`.toLowerCase();
+    // Never cache commands, mutations, mail, or status/health endpoints.
+    if (/\/(?:update|send|email|command|notify)(?:\/|$)/i.test(parsed.pathname) || /email/i.test(parsed.hostname)) return null;
+    if (/klines|candles|history|chart|tsetmc/i.test(path)) return { ttl: 5000, stale: 60000 };
+    if (/ticker|price|depth|orderbook|quote|market/i.test(path)) return { ttl: 1800, stale: 15000 };
+    if (/workers\.dev|workers\.dev|github\.io|rxw\.work/i.test(parsed.hostname)) return { ttl: 3000, stale: 20000 };
+    // Other GET API reads receive only a very short reuse window.
+    if (/^https?:$/.test(parsed.protocol)) return { ttl: 1200, stale: 5000 };
+    return null;
+}
+
+function apiNormalizedCacheKey(url, options = {}) {
+    const method = String(options?.method || 'GET').toUpperCase();
+    if (method !== 'GET' && method !== 'HEAD') return apiRequestKey(url, options);
+    try {
+        const parsed = new URL(String(url), location.href);
+        // These parameters are request-busting nonces only; symbol, interval,
+        // range and all other meaningful query parameters remain part of the key.
+        ['_chartSync', '_coinSync', '_matrix', '_rahdataHistory'].forEach(k => parsed.searchParams.delete(k));
+        parsed.hash = '';
+        return apiRequestKey(parsed.href, options);
+    } catch (e) { return apiRequestKey(url, options); }
+}
+
+function rememberApiResponse(url, options, snapshot) {
+    if (!snapshot || snapshot.status < 200 || snapshot.status >= 300) return;
+    const policy = apiCachePolicy(url);
+    const method = String(options?.method || 'GET').toUpperCase();
+    if (!policy || (method !== 'GET' && method !== 'HEAD')) return;
+    const key = apiNormalizedCacheKey(url, options);
+    apiResponseCache.delete(key);
+    apiResponseCache.set(key, { snapshot, savedAt: Date.now(), ttl: policy.ttl, stale: policy.stale });
+    while (apiResponseCache.size > API_RESPONSE_CACHE_MAX_ENTRIES) apiResponseCache.delete(apiResponseCache.keys().next().value);
+}
 try {
     const savedDiagnostics = JSON.parse(sessionStorage.getItem("financialDashboardApiDiagnostics") || "[]");
     if (Array.isArray(savedDiagnostics)) apiDiagnosticLog.push(...savedDiagnostics.slice(-API_DIAGNOSTIC_LIMIT));
@@ -7455,11 +7497,11 @@ function responseFromApiSnapshot(snapshot) {
     });
 }
 
-function fetchWithTimeout(url, options = {}, timeout = PRICE_REQUEST_TIMEOUT) {
+function fetchWithTimeoutNetwork(url, options = {}, timeout = PRICE_REQUEST_TIMEOUT) {
     const target = String(url || "").trim();
     if (!target) return Promise.reject(new Error("API URL is empty"));
     const requestOptions = options || {};
-    const key = `${apiRequestKey(target, requestOptions)} timeout=${Math.max(1, Number(timeout) || PRICE_REQUEST_TIMEOUT)}`;
+    const key = `${apiNormalizedCacheKey(target, requestOptions)} timeout=${Math.max(1, Number(timeout) || PRICE_REQUEST_TIMEOUT)}`;
     const existing = apiInFlightRequests.get(key);
     const startedAt = Date.now();
 
@@ -7520,6 +7562,48 @@ function fetchWithTimeout(url, options = {}, timeout = PRICE_REQUEST_TIMEOUT) {
         }).catch(() => {});
     }
     return shared.then(responseFromApiSnapshot);
+}
+
+function fetchWithTimeout(url, options = {}, timeout = PRICE_REQUEST_TIMEOUT) {
+    const target = String(url || '').trim();
+    const requestOptions = options || {};
+    const method = String(requestOptions.method || 'GET').toUpperCase();
+    const policy = apiCachePolicy(target);
+    if (!policy || (method !== 'GET' && method !== 'HEAD') || requestOptions.apiCache === false) {
+        return fetchWithTimeoutNetwork(target, requestOptions, timeout);
+    }
+    const key = apiNormalizedCacheKey(target, requestOptions);
+    const cached = apiResponseCache.get(key);
+    const now = Date.now();
+    if (cached) {
+        const age = now - cached.savedAt;
+        if (age <= cached.ttl) {
+            recordApiDiagnostic({url: target, method, status: cached.snapshot.status, outcome: 'cache-hit', durationMs: 0, detail: `age=${age}ms`});
+            return Promise.resolve(responseFromApiSnapshot(cached.snapshot));
+        }
+        if (age <= cached.stale) {
+            recordApiDiagnostic({url: target, method, status: cached.snapshot.status, outcome: 'cache-stale', durationMs: 0, detail: `age=${age}ms; background refresh`});
+            // Return usable cached data immediately; the next poll/consumer sees
+            // the refreshed response. In-flight de-duplication prevents duplicate refreshes.
+            fetchWithTimeoutNetwork(target, requestOptions, timeout).then(response => response.arrayBuffer().then(body => {
+                const headers = [];
+                response.headers?.forEach((value, name) => headers.push([name, value]));
+                rememberApiResponse(target, requestOptions, {body, status: response.status, statusText: response.statusText, headers});
+            })).catch(() => {});
+            return Promise.resolve(responseFromApiSnapshot(cached.snapshot));
+        }
+        apiResponseCache.delete(key);
+    }
+    return fetchWithTimeoutNetwork(target, requestOptions, timeout).then(async response => {
+        if (response.ok) {
+            const copy = response.clone();
+            const body = await copy.arrayBuffer();
+            const headers = [];
+            copy.headers?.forEach((value, name) => headers.push([name, value]));
+            rememberApiResponse(target, requestOptions, {body, status: copy.status, statusText: copy.statusText, headers});
+        }
+        return response;
+    });
 }
 
 window.getApiDiagnostics = getApiDiagnostics;
