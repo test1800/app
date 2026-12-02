@@ -23556,8 +23556,9 @@ const alertButton=$("alerts");if(alertButton)alertButton.onclick=openManager;
      console.warn('TSETMC daily range reference refresh failed; retaining cached daily range',item.symbol,dailyRangeError);
     }
    }
-   const refreshFromOneMinute=async()=>{
-    const fetchLimit=requested==='3'?18000:(requested==='5'?30000:((requested==='15'||requested==='60')?Infinity:6000));
+   const refreshFromOneMinute=async(fetchLimitOverride)=>{
+    const defaultFetchLimit=requested==='3'?18000:(requested==='5'?30000:6000);
+    const fetchLimit=fetchLimitOverride===Infinity?Infinity:(Number.isFinite(Number(fetchLimitOverride))?Math.max(1,Number(fetchLimitOverride)):defaultFetchLimit);
     const freshOneMinute=await rfkjTseGetIntradayCandles(code,1,{fetchLimit});
     if(!isCurrent()||!Array.isArray(freshOneMinute)||!freshOneMinute.length)return 0;
     const latestCodeCache=rfkjTseReadCache(codeCacheKey),latestSymbolCache=rfkjTseReadCache(symbolCacheKey);
@@ -23585,11 +23586,38 @@ const alertButton=$("alerts");if(alertButton)alertButton.onclick=openManager;
     const selectedCandles=requested==='1'?oneMinuteMerged:derivedByTimeframe.get(requested);
     return postCandles(selectedCandles||[],'TSETMC 1m source · '+(requested==='1'?'1m':requested+'m derived')+' · all intraday caches updated');
    };
+   // 15m and 1H must become visible from a bounded first batch instead of
+   // waiting for every historical TSETMC session. Then expand the history in
+   // progressively larger batches, posting each completed stage to the chart.
+   const refreshTseIntradayProgressively=async(startLimit=9000,previousCount=0)=>{
+    const limits=[9000,18000,30000,45000,60000,90000,Infinity].filter(limit=>limit>=startLimit);
+    for(const limit of limits){
+     if(!isCurrent())return previousCount;
+     const count=await refreshFromOneMinute(limit);
+     if(!isCurrent())return count;
+     if(count>0&&previousCount>0&&count<=previousCount)break;
+     if(count>0)previousCount=count;
+     if(limit===Infinity)break;
+    }
+    return previousCount;
+   };
    if(minuteFamily){
     let immediate=0;
+    const progressiveTf=requested==='15'||requested==='60';
     if(cachedCandles.length){
      immediate=postCandles(cachedCandles,requested==='1'?'Local TSETMC 1m cache':'Cached '+requested+'m · derived from 1m when available');
-     void refreshFromOneMinute().catch(error=>console.warn('Background TSETMC 1m refresh/derivation failed; cached intraday candles retained',item.symbol,requested,error));
+     if(progressiveTf){
+      void refreshTseIntradayProgressively(9000,0).catch(error=>console.warn('Progressive TSETMC '+requested+'m history expansion failed; displayed candles retained',item.symbol,error));
+     }else{
+      void refreshFromOneMinute().catch(error=>console.warn('Background TSETMC 1m refresh/derivation failed; cached intraday candles retained',item.symbol,requested,error));
+     }
+     return immediate;
+    }
+    if(progressiveTf){
+     immediate=await refreshFromOneMinute(9000);
+     if(immediate>0){
+      void refreshTseIntradayProgressively(18000,immediate).catch(error=>console.warn('Progressive TSETMC '+requested+'m history expansion failed; initial candles retained',item.symbol,error));
+     }
      return immediate;
     }
     return await refreshFromOneMinute();
