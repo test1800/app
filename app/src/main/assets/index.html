@@ -14345,7 +14345,7 @@ async function globalPulseRefreshAllHistorySources(extraSymbols=[]){
             result.coin+=config?await globalPulseMergeNumericHistory(config,[record]):0;
         }catch(error){result.failures.push("Coin history Worker: "+String(error?.message||error));result.failedSources.push("Coin history Worker");console.warn("Coin history Worker sync failed",error)}finally{sourceAdvance("financialWorkers","Coin history Worker",result.failedSources.includes("Coin history Worker")?"failed":"downloaded")}})(),
         (async()=>{
-            const symbols=Array.from(new Set(["ADA","AVAX","BNB","BTC","DOGE","ETH","GRAM","POL","SOL","TRX","XAUUSD","USOIL","SEKE","AUX18",...cryptoSymbolCatalog().map(item=>item.symbol),...(Array.isArray(extraSymbols)?extraSymbols:[])].map(x=>String(x||"").trim().toUpperCase()).filter(Boolean)));
+            const symbols=Array.from(new Set(["ADA","AVAX","BNB","BTC","DOGE","ETH","GRAM","POL","SOL","TRX","XAUUSD","USOIL","SEKE","AUX18",...(Array.isArray(extraSymbols)?extraSymbols:[])].map(x=>String(x||"").trim().toUpperCase()).filter(Boolean)));
             result.sourceProgress.total=22+symbols.length;
             // Download Worker symbols in small batches. The old all-at-once burst
             // could saturate the request queue and make every long history request
