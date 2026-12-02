@@ -24502,6 +24502,16 @@ async function rahLiveCommodity(item,generation){
 }
 </style>
 
+<style id="ultra-compact-tether-arrow-gap-without-global">
+/* When no GLOBAL value is displayed, keep a small visual gap
+   between each Tether price and its direction arrow. */
+@media (max-height: 199px) {
+  .live-price-values:not(.has-global-asset) .live-price-item > .price-arrow {
+    margin-left: 2px !important;
+  }
+}
+</style>
+
 <style id="ultra-compact-global-long-price-spacing">
 /* Scale BOTH the GLOBAL value and the three Tether values by GLOBAL digit count.
    Four digits retain the original Ultra Compact sizing. */
@@ -24526,8 +24536,9 @@ async function rahLiveCommodity(item,generation){
   .live-price-values.global-asset-digits-8 .live-number { font-size: 8px !important; }
   .live-price-values.global-asset-digits-8 .price-arrow { font-size: 7px !important; }
 
+  /* Keep a 9+ digit GLOBAL price readable in Ultra Compact mode. */
   .live-price-values.global-asset-digits-9plus .live-price-global-asset,
-  .live-price-values.global-asset-digits-9plus #rfkjUltraGlobalAssetPrice { font-size: 8px !important; }
+  .live-price-values.global-asset-digits-9plus #rfkjUltraGlobalAssetPrice { font-size: 10px !important; }
   .live-price-values.global-asset-digits-9plus .live-number { font-size: 7px !important; }
   .live-price-values.global-asset-digits-9plus .price-arrow { font-size: 6px !important; }
 
