@@ -12837,11 +12837,11 @@ async function fetchGlobalPulseJson(url, validatePayload = null){
 
 const GLOBAL_PULSE_IRAN_TZ = "Asia/Tehran";
 const GLOBAL_PULSE_SESSION_DEFS = {
-    Sydney: { tz:"Australia/Sydney", open:[7,0], close:[16,0], stateId:"globalPulseSydneyState", timerId:"globalPulseSydneyTimer" },
-    London: { tz:"Europe/London", open:[8,0], close:[17,0], stateId:"globalPulseLondonState", timerId:"globalPulseLondonTimer" },
-    "New York": { tz:"America/New_York", open:[8,0], close:[17,0], stateId:"globalPulseNewYorkState", timerId:"globalPulseNewYorkTimer" }
+    Sydney: { tz:"Australia/Sydney", open:[10,0], close:[16,0], stateId:"globalPulseSydneyState", timerId:"globalPulseSydneyTimer" },
+    London: { tz:"Europe/London", open:[8,0], close:[16,30], stateId:"globalPulseLondonState", timerId:"globalPulseLondonTimer" },
+    "New York": { tz:"America/New_York", open:[9,30], close:[16,0], stateId:"globalPulseNewYorkState", timerId:"globalPulseNewYorkTimer" }
 };
-const GLOBAL_PULSE_IRAN_OPEN_MIN = 8 * 60 + 45;
+const GLOBAL_PULSE_IRAN_OPEN_MIN = 9 * 60;
 const GLOBAL_PULSE_IRAN_CLOSE_MIN = 12 * 60 + 30;
 
 function globalPulseParts(date, timeZone){
@@ -12910,7 +12910,9 @@ function globalPulseNotifyKey(date,event){
 async function globalPulseCheckIranNotification(now){
     if(!globalPulseNotificationAllowed(now)) return;
     const state=globalPulseIranState(now);
-    if(state.open || !state.target) return;
+    // While the market is open, state.target points to today's closing time;
+    // do not return early or the Iran close reminder can never be evaluated.
+    if(!state.target) return;
     const p=globalPulseParts(now,GLOBAL_PULSE_IRAN_TZ);
     const minute=p.hour*60+p.minute+p.second/60;
     const open=GLOBAL_PULSE_IRAN_OPEN_MIN;
@@ -12922,6 +12924,7 @@ async function globalPulseCheckIranNotification(now){
     else if(minute>=GLOBAL_PULSE_IRAN_CLOSE_MIN-5 && minute<GLOBAL_PULSE_IRAN_CLOSE_MIN-4) event="close5";
     if(!event) return;
     const key=globalPulseNotifyKey(now,event), storageKey="globalPulseIranNotice-v3";
+    let claimedKey=null;
     try{
         const last=localStorage.getItem(storageKey);
         const sent=new Set(last?last.split("|"):[]);
@@ -12933,12 +12936,29 @@ async function globalPulseCheckIranNotification(now){
         }else{
             const mins=event==="open5"?5:1;
             title="🇮🇷 ↑ IRAN MARKET";
-            message=`Iran market opens in ${mins} minute${mins===1?"":"s"} • 08:45 Tehran`;
+            message=`Iran market opens in ${mins} minute${mins===1?"":"s"} • 09:00 Tehran`;
         }
-        await sendDashboardNotification(title,message,"./icon-192.png","GLOBAL_TIME");
+        // Claim the event synchronously BEFORE awaiting the notification bridge.
+        // The market clock runs every second; without this early write, several
+        // overlapping async checks can all pass sent.has(key) and publish a burst.
         sent.add(key);
+        claimedKey=key;
         localStorage.setItem(storageKey,Array.from(sent).slice(-12).join("|"));
-    }catch(e){}
+        const delivered=await sendDashboardNotification(title,message,"./icon-192.png","GLOBAL_TIME");
+        if(delivered===false){
+            sent.delete(key);
+            localStorage.setItem(storageKey,Array.from(sent).slice(-12).join("|"));
+        }
+    }catch(e){
+        try{
+            if(claimedKey){
+                const last=localStorage.getItem("globalPulseIranNotice-v3")||"";
+                const sent=new Set(last.split("|").filter(Boolean));
+                sent.delete(claimedKey);
+                localStorage.setItem("globalPulseIranNotice-v3",Array.from(sent).slice(-12).join("|"));
+            }
+        }catch(ignore){}
+    }
 }
 function globalPulseSessionBoundary(now,def){
     const p=globalPulseParts(now,def.tz);
@@ -14389,14 +14409,29 @@ async function globalPulseCheckSessionNotifications(now){
         const dayKey=`${p.year}${globalPulsePad(p.month)}${globalPulsePad(p.day)}`;
         const boundaryType=state.open ? "close5" : "open5";
         const key=`global_${name}_${dayKey}_${boundaryType}`;
+        let sent;
         try{
-            const sent=new Set((localStorage.getItem("globalPulseSessionNotice-v1")||"").split("|"));
+            sent=new Set((localStorage.getItem("globalPulseSessionNotice-v1")||"").split("|").filter(Boolean));
             if(sent.has(key)) continue;
             const title=state.open ? `🌐 ${name.toUpperCase()} CLOSE` : `🌐 ${name.toUpperCase()} OPEN`;
             const message=state.open ? `${name} market closes in 5 minutes` : `${name} market opens in 5 minutes`;
-            await sendDashboardNotification(title,message,"./icon-192.png","GLOBAL_TIME");
-            sent.add(key); localStorage.setItem("globalPulseSessionNotice-v1",Array.from(sent).slice(-60).join("|"));
-        }catch(e){}
+            // Reserve this boundary before the async bridge/burst gate. Since this
+            // function is launched every second without awaiting it, the old
+            // post-send write allowed many concurrent invocations to notify.
+            sent.add(key);
+            localStorage.setItem("globalPulseSessionNotice-v1",Array.from(sent).slice(-60).join("|"));
+            const delivered=await sendDashboardNotification(title,message,"./icon-192.png","GLOBAL_TIME");
+            if(delivered===false){
+                sent.delete(key);
+                localStorage.setItem("globalPulseSessionNotice-v1",Array.from(sent).slice(-60).join("|"));
+            }
+        }catch(e){
+            try{
+                const current=new Set((localStorage.getItem("globalPulseSessionNotice-v1")||"").split("|").filter(Boolean));
+                current.delete(key);
+                localStorage.setItem("globalPulseSessionNotice-v1",Array.from(current).slice(-60).join("|"));
+            }catch(ignore){}
+        }
     }
 }
 

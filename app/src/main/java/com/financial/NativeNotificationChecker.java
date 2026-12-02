@@ -1571,7 +1571,7 @@ public final class NativeNotificationChecker {
     /**
      * Iran market timing alerts. Runs only from the native/background owner, so
      * the WebView clock and this checker cannot produce duplicate notifications.
-     * Tehran market: Saturday through Wednesday, 08:45–12:30 local time.
+     * Tehran stock market: Saturday through Wednesday; continuous trading 09:00–12:30 Tehran time (08:45 is pre-opening).
      * Alerts are emitted once, approximately 5 minutes and 1 minute before open,
      * plus once 5 minutes before close. Timing alerts use their own notification category.
      */
@@ -1589,9 +1589,9 @@ public final class NativeNotificationChecker {
 
             // These three sessions use their own IANA time zones, so the 5-minute
             // alert remains correct across daylight-saving changes.
-            checkGlobalSession(context, sp, "SYDNEY", "Australia/Sydney", 7, 0, 16, 0);
-            checkGlobalSession(context, sp, "LONDON", "Europe/London", 8, 0, 17, 0);
-            checkGlobalSession(context, sp, "NEW YORK", "America/New_York", 8, 0, 17, 0);
+            checkGlobalSession(context, sp, "SYDNEY", "Australia/Sydney", 10, 0, 16, 0);
+            checkGlobalSession(context, sp, "LONDON", "Europe/London", 8, 0, 16, 30);
+            checkGlobalSession(context, sp, "NEW YORK", "America/New_York", 9, 30, 16, 0);
 
             long eventAt = sp.getLong("economic_timestamp", 0L);
             if (eventAt > 0L) {
@@ -1690,7 +1690,7 @@ public final class NativeNotificationChecker {
             SharedPreferences sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
             String dayKey = now.get(Calendar.YEAR) + "-" + now.get(Calendar.DAY_OF_YEAR);
 
-            final int openMinute = 8 * 60 + 45;
+            final int openMinute = 9 * 60;
             // Background checks are normally around every 60 seconds. Use short
             // tolerance windows so the two opening alerts are not missed.
             if (minuteOfDay >= (openMinute - 5) && minuteOfDay < (openMinute - 4)) {
@@ -1700,7 +1700,7 @@ public final class NativeNotificationChecker {
                             context,
                             "GLOBAL_TIME",
                             "🇮🇷 ↑ IRAN MARKET",
-                            "Iran market opens in 5 minutes • 08:45 Tehran",
+                            "Iran market opens in 5 minutes • 09:00 Tehran",
                             false
                     );
                     sp.edit().putString("iran_market_notice_5m", key).apply();
@@ -1714,7 +1714,7 @@ public final class NativeNotificationChecker {
                             context,
                             "GLOBAL_TIME",
                             "🇮🇷 ↑ IRAN MARKET",
-                            "Iran market opens in 1 minute • 08:45 Tehran",
+                            "Iran market opens in 1 minute • 09:00 Tehran",
                             false
                     );
                     sp.edit().putString("iran_market_notice_1m", key).apply();
