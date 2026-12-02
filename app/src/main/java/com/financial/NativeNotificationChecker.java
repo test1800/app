@@ -1393,6 +1393,9 @@ public final class NativeNotificationChecker {
 
     private static void checkTsetmcPulse(Context context) {
         SharedPreferences sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        // Supervisor-message monitoring is independent of trading hours and runs
+        // for the configured GLOBAL/TSE instruments while the native monitor is active.
+        checkTsetmcSupervisorMessages(context, sp);
         if (!isTsetmcLiveWindow()) return;
         long now = System.currentTimeMillis();
         long lastFetch = sp.getLong("tsetmc_last_fetch", 0L);
@@ -1433,6 +1436,48 @@ public final class NativeNotificationChecker {
             }
             editor.apply();
         } catch (Throwable ignored) {
+        }
+    }
+
+
+    private static void checkTsetmcSupervisorMessages(Context context, SharedPreferences sp) {
+        if (!sp.getBoolean("tsetmc_watchlist_configured", false)) return;
+        JSONArray configured = readConfiguredTsetmcWatchlist(context);
+        for (int i = 0; i < configured.length(); i++) {
+            JSONObject instrument = configured.optJSONObject(i);
+            if (instrument == null) continue;
+            String symbol = instrument.optString("symbol", "").trim();
+            String code = instrument.optString("insCode", "").trim();
+            if (symbol.isEmpty() || !code.matches("\\d+")) continue;
+            try {
+                JSONObject root = new JSONObject(httpGet(TSE_CDN_API_BASE + "Msg/GetMsgByInsCode/" + code));
+                JSONArray messages = root.optJSONArray("msg");
+                if (messages == null || messages.length() == 0) continue;
+                JSONObject latest = null;
+                long latestKey = Long.MIN_VALUE;
+                for (int j = 0; j < messages.length(); j++) {
+                    JSONObject item = messages.optJSONObject(j);
+                    if (item == null) continue;
+                    long date = item.optLong("dEven", 0L);
+                    long time = item.optLong("hEven", 0L);
+                    long key = date * 1_000_000L + time;
+                    if (key > latestKey) { latestKey = key; latest = item; }
+                }
+                if (latest == null) continue;
+                String messageId = latest.optString("tseMsgIdn", "").trim();
+                String title = latest.optString("tseTitle", "").trim();
+                if (messageId.isEmpty() || title.isEmpty()) continue;
+                String stateKey = "tse_supervisor_last_" + code;
+                String previous = sp.getString(stateKey, null);
+                // First successful fetch establishes a baseline; don't notify old news.
+                if (previous != null && !previous.equals(messageId)) {
+                    NotificationHelper.show(context, "GLOBAL",
+                            symbol + " • پیام ناظر", title, false);
+                }
+                if (!messageId.equals(previous)) sp.edit().putString(stateKey, messageId).apply();
+            } catch (Exception ignored) {
+                // A failed symbol must not prevent checks for the remaining symbols.
+            }
         }
     }
 
