@@ -960,8 +960,15 @@ async function checkTseSupervisorMessagesInBackground() {
             const stale = previousFingerprint && publishedAt > 0 && previousOrder > 0 && publishedAt < previousOrder;
             if (stale) continue;
 
+            const previousParts = previousFingerprint.split("|");
+            const previousTitle = previousParts.length >= 4
+                ? previousParts[3].replace(/\s+/g, " ").trim() : "";
+            const samePublishedMessage = previousParts.length >= 4 &&
+                previousTitle === title.replace(/\s+/g, " ").trim() &&
+                tsePublishedOrder(previousParts[1], previousParts[2]) === publishedAt;
+            const legacySameMessage = !!messageId && previousFingerprint === messageId;
             const changed = !!previousFingerprint && previousFingerprint !== fingerprint &&
-                !(messageId && previousFingerprint === messageId);
+                !legacySameMessage && !samePublishedMessage;
             const item = {
                 symbol,
                 insCode: code,
@@ -974,15 +981,19 @@ async function checkTseSupervisorMessagesInBackground() {
             };
             cache[code] = item;
 
+            // Persist each symbol's new fingerprint before posting. If the worker
+            // is terminated immediately after the notification, the next run
+            // still knows that this exact notice has already been processed.
+            await supervisorDbPut("messages", cache);
             if (changed && self.Notification && Notification.permission === "granted") {
                 await self.registration.showNotification(symbol + " • پیام ناظر", {
                     body: title + (rawDate ? " • " + rawDate : "") + (rawTime ? " " + rawTime : ""),
                     icon: "./icon-192.png",
                     badge: "./icon-192.png",
                     tag: "tse-supervisor-" + code,
-                    renotify: true,
+                    renotify: false,
                     requireInteraction: true,
-                    timestamp: Date.now(),
+                    timestamp: publishedAt || Date.now(),
                     data: { url: "./" }
                 });
             }

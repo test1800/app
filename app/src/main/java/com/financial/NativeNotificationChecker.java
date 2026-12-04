@@ -1541,11 +1541,14 @@ public final class NativeNotificationChecker {
 
     private static boolean supervisorFingerprintIsSameMessage(
             String previous, String messageId, String normalizedTitle, long publishedAt) {
-        if (previous == null || previous.isEmpty() || messageId == null || messageId.isEmpty()) return false;
+        if (previous == null || previous.isEmpty()) return false;
         String[] parts = previous.split("\\|", 4);
-        if (parts.length < 4 || !messageId.equals(parts[0]) || !normalizedTitle.equals(parts[3])) return false;
+        if (parts.length < 4 || !normalizedTitle.equals(parts[3])) return false;
         long previousOrder = supervisorMessageOrder(parts[1], parts[2]);
-        return previousOrder == publishedAt;
+        // TSETMC may omit or rotate tseMsgIdn for the same published notice.
+        // Publication date/time + normalized title is the stable identity.
+        if (publishedAt > 0L && previousOrder > 0L) return previousOrder == publishedAt;
+        return messageId != null && !messageId.isEmpty() && messageId.equals(parts[0]);
     }
 
     private static JSONObject fetchTsetmcSupervisorMessagePayload(String insCode) throws Exception {
@@ -1580,9 +1583,9 @@ public final class NativeNotificationChecker {
         for (int j = 0; j < messages.length(); j++) {
             JSONObject item = messages.optJSONObject(j);
             if (item == null) continue;
-            long date = item.optLong("dEven", 0L);
-            long time = item.optLong("hEven", 0L);
-            long key = date * 1_000_000L + time;
+            String dateText = item.optString("dEven", "").trim();
+            String timeText = item.optString("hEven", "").trim();
+            long key = supervisorMessageOrder(dateText, timeText);
             if (key > latestKey) {
                 latestKey = key;
                 latest = item;
@@ -1640,20 +1643,27 @@ public final class NativeNotificationChecker {
         boolean legacySameMessage = !messageId.isEmpty() && messageId.equals(previous);
         boolean sameMessageContent = supervisorFingerprintIsSameMessage(
                 previous, messageId, normalizedTitle, candidateOrder);
+        String notifiedKey = "tse_supervisor_notified_" + code;
+        String lastNotified = sp.getString(notifiedKey, "");
         boolean messageChanged = previous != null && !previous.isEmpty()
-                && !previous.equals(fingerprint) && !legacySameMessage && !sameMessageContent;
+                && !previous.equals(fingerprint) && !legacySameMessage && !sameMessageContent
+                && !fingerprint.equals(lastNotified);
+
+        // Commit the new comparison state and notification event synchronously
+        // BEFORE posting. A second poll/service tick can therefore never race
+        // and publish the same notice again, even across Activity/service paths.
+        SharedPreferences.Editor stateEditor = sp.edit()
+                .putString(stateKey, fingerprint)
+                .putString(cacheKey, cached.toString());
+        if (messageChanged) stateEditor.putString(notifiedKey, fingerprint);
+        stateEditor.commit();
+
         if (messageChanged) {
             String stamp = date + (time.isEmpty() ? "" : " " + time);
             NotificationHelper.show(context, "TSE_SUPERVISOR",
-                    symbol + " • پیام ناظر", title + (stamp.isEmpty() ? "" : " • " + stamp), false);
+                    symbol + " • پیام ناظر", title + (stamp.isEmpty() ? "" : " • " + stamp), false,
+                    "TSE_SUPERVISOR:" + code + ":" + fingerprint);
         }
-
-        // Save both the comparison fingerprint and the complete message text.
-        // The latter powers the GLOBAL panel while offline or after app restart.
-        sp.edit()
-                .putString(stateKey, fingerprint)
-                .putString(cacheKey, cached.toString())
-                .apply();
     }
 
     private static void checkGlobalPulse(Context context) {

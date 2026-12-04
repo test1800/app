@@ -222,6 +222,18 @@ public final class NotificationHelper {
             String message,
             boolean ongoing
     ) {
+        show(context, type, title, message, ongoing, null);
+    }
+
+    /** Optional stable event key is used by TSETMC supervisor notices. */
+    public static void show(
+            Context context,
+            String type,
+            String title,
+            String message,
+            boolean ongoing,
+            String stableEventKey
+    ) {
         createChannels(context);
 
         if (!canPostNotifications(context)) return;
@@ -311,9 +323,13 @@ public final class NotificationHelper {
             builder.setSound(soundUri);
         }
 
+        boolean supervisorNotice = "TSE_SUPERVISOR".equalsIgnoreCase(type);
+        if (supervisorNotice) builder.setOnlyAlertOnce(true);
         int id = ongoing
                 ? 40181
-                : (int) (System.currentTimeMillis() & 0x7fffffff);
+                : (stableEventKey != null && !stableEventKey.isEmpty()
+                    ? (0x40000000 | (stableEventKey.hashCode() & 0x3fffffff))
+                    : (int) (System.currentTimeMillis() & 0x7fffffff));
 
         manager.notify(id, builder.build());
 

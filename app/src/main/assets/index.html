@@ -24841,7 +24841,7 @@ async function rahLiveCommodity(item,generation){
     const previousOrder=previous?.publishedAt||(()=>{return parts.length>=3?dateTime(parts[1],parts[2]):0;})();
     const stale=previousFingerprint&&candidate.publishedAt&&previousOrder&&candidate.publishedAt<previousOrder;
     if(stale)continue;
-    const sameMessageContent=parts.length>=4&&!!candidate.messageId&&parts[0]===candidate.messageId&&parts[3].replace(/\s+/g,' ').trim()===candidate.title.replace(/\s+/g,' ').trim()&&previousOrder===candidate.publishedAt;
+    const sameMessageContent=parts.length>=4&&parts[3].replace(/\s+/g,' ').trim()===candidate.title.replace(/\s+/g,' ').trim()&&previousOrder===candidate.publishedAt;
     const changed=!!previousFingerprint&&previousFingerprint!==candidate.fingerprint&&!legacySameMessage&&!sameMessageContent;
     // Persist the new value before attempting the notification so a resume,
     // focus event, or retry cannot announce the same change a second time.
