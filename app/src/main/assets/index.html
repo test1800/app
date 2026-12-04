@@ -14816,10 +14816,12 @@ function globalPulseTsetmcSyncNative(){
         const list=config.slots.slice(0,config.count).map((item,index)=>item?({
             slot:index+1,symbol:String(item.symbol||""),name:String(item.name||""),insCode:String(item.insCode||"")
         }):null).filter(item=>item&&item.symbol&&/^\d+$/.test(item.insCode));
-        if(window.AndroidNotifications&&typeof window.AndroidNotifications.setTsetmcWatchlistJson==="function"){
+        if(typeof window.globalPulseTsetmcSyncBackgroundStore==="function"){
+            window.globalPulseTsetmcSyncBackgroundStore();
+        }else if(window.AndroidNotifications&&typeof window.AndroidNotifications.setTsetmcWatchlistJson==="function"){
             window.AndroidNotifications.setTsetmcWatchlistJson(JSON.stringify(list));
         }
-    }catch(e){console.warn("TSETMC native watchlist sync failed",e);}
+    }catch(e){console.warn("TSETMC native/background watchlist sync failed",e);}
 }
 function globalPulseTsetmcResetCrossoverForSlotChanges(previous,next){
     try{
@@ -24694,11 +24696,79 @@ async function rahLiveCommodity(item,generation){
   'https://cdn.tsetmc.com/api/Msg/GetMsgByInsCode/',
   'https://cdn10.tsetmc.com/api/Msg/GetMsgByInsCode/'
  ];
+ const CACHE_KEY='global-tse-supervisor-cache-v1';
+ const IDB_NAME='financial-dashboard-tse-supervisor-v1';
+ const IDB_STORE='state';
  let refreshing=false;
- const dateText=v=>{const s=String(v||'');if(!/^\d{8}$/.test(s))return s;try{const d=new Date(Date.UTC(Number(s.slice(0,4)),Number(s.slice(4,6))-1,Number(s.slice(6,8))));const parts=new Intl.DateTimeFormat('en-US-u-ca-persian-nu-latn',{year:'numeric',month:'2-digit',day:'2-digit',timeZone:'UTC'}).formatToParts(d);const get=t=>parts.find(p=>p.type===t)?.value||'';return get('year')+'/'+get('month')+'/'+get('day');}catch(e){return s.slice(0,4)+'/'+s.slice(4,6)+'/'+s.slice(6,8);}};
- const timeText=v=>{const s=String(v||'').padStart(6,'0');return /^\d{6}$/.test(s)?s.slice(0,2)+':'+s.slice(2,4)+':'+s.slice(4,6):String(v||'');};
+ let lastWatchlistSignature='';
+ const dateText=v=>{const s=String(v||'').replace(/[^0-9]/g,'');if(!/^\d{8}$/.test(s))return String(v||'');try{const d=new Date(Date.UTC(Number(s.slice(0,4)),Number(s.slice(4,6))-1,Number(s.slice(6,8))));const parts=new Intl.DateTimeFormat('en-US-u-ca-persian-nu-latn',{year:'numeric',month:'2-digit',day:'2-digit',timeZone:'UTC'}).formatToParts(d);const get=t=>parts.find(p=>p.type===t)?.value||'';return get('year')+'/'+get('month')+'/'+get('day');}catch(e){return s.slice(0,4)+'/'+s.slice(4,6)+'/'+s.slice(6,8);}};
+ const timeText=v=>{const s=String(v||'').replace(/[^0-9]/g,'').padStart(6,'0');return /^\d{6}$/.test(s)?s.slice(0,2)+':'+s.slice(2,4)+':'+s.slice(4,6):String(v||'');};
  const numeric=v=>{const s=String(v??'').replace(/[^0-9]/g,'');return s?Number(s):0;};
- const dateTime=m=>numeric(m?.dEven)*1000000+numeric(m?.hEven);
+ const dateTime=(d,t)=>numeric(d)*1000000+numeric(t);
+ const getLocalCache=()=>{try{const value=JSON.parse(localStorage.getItem(CACHE_KEY)||'{}');return value&&typeof value==='object'&&!Array.isArray(value)?value:{};}catch(e){return {};}};
+ const putLocalCache=value=>{try{localStorage.setItem(CACHE_KEY,JSON.stringify(value));}catch(e){}};
+ function openIdb(){return new Promise((resolve,reject)=>{if(!('indexedDB'in window)){reject(new Error('IndexedDB unavailable'));return;}const request=indexedDB.open(IDB_NAME,1);request.onupgradeneeded=()=>{try{if(!request.result.objectStoreNames.contains(IDB_STORE))request.result.createObjectStore(IDB_STORE);}catch(e){}};request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error||new Error('IndexedDB open failed'));});}
+ async function idbPut(key,value){let db;try{db=await openIdb();await new Promise((resolve,reject)=>{const tx=db.transaction(IDB_STORE,'readwrite');tx.objectStore(IDB_STORE).put(value,key);tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error||new Error('IndexedDB write aborted'));});}catch(e){}finally{try{db?.close();}catch(e){}}}
+ function currentSlots(){try{return typeof globalPulseTsetmcGetSlots==='function'?globalPulseTsetmcGetSlots().filter(x=>x&&/^\d+$/.test(String(x.insCode||''))):[];}catch(e){return [];}}
+ function normalizeItem(item){if(!item)return null;const insCode=String(item.insCode||'').trim();const rawDate=String(item.rawDate||item.dEven||item.dateRaw||'').trim();const rawTime=String(item.rawTime||item.hEven||item.timeRaw||'').trim();const title=String(item.title||'').trim();if(!/^\d+$/.test(insCode)||!title)return null;const fingerprint=String(item.fingerprint||[String(item.messageId||'').trim(),rawDate,rawTime,title.replace(/\s+/g,' ').trim()].join('|'));return {symbol:String(item.symbol||item.name||''),insCode,title,messageId:String(item.messageId||''),fingerprint,rawDate,rawTime,date:item.date||dateText(rawDate),time:item.time||timeText(rawTime),publishedAt:Number(item.publishedAt||dateTime(rawDate,rawTime))||0};}
+ function render(items){
+  if(!host)return;
+  const valid=(items||[]).map(normalizeItem).filter(Boolean);
+  host.replaceChildren();
+  if(!valid.length){host.hidden=true;return;}
+  for(const item of valid){
+   const line=document.createElement('div');line.className='global-tse-supervisor-line';
+   const name=document.createElement('span');name.className='global-tse-supervisor-symbol';name.textContent=item.symbol;
+   const title=document.createElement('span');title.className='global-tse-supervisor-title';title.textContent=' '+item.title;
+   const stamp=document.createElement('span');stamp.className='global-tse-supervisor-date';stamp.textContent=' ('+[item.date,item.time].filter(Boolean).join(' ')+')';
+   line.append(name,title,stamp);host.append(line);
+  }
+  host.hidden=false;
+ }
+ function renderCached(){
+  const cache=getLocalCache();
+  const slots=currentSlots();
+  const rows=[];
+  for(const slot of slots){const item=normalizeItem(cache[String(slot.insCode)]);if(item){item.symbol=String(slot.symbol||item.symbol);rows.push(item);}}
+  render(rows);
+ }
+ function readNativeCache(){
+  try{
+   if(window.AndroidNotifications&&typeof window.AndroidNotifications.getTsetmcSupervisorMessagesJson==='function'){
+    const parsed=JSON.parse(window.AndroidNotifications.getTsetmcSupervisorMessagesJson()||'[]');
+    return Array.isArray(parsed)?parsed.map(normalizeItem).filter(Boolean):[];
+   }
+  }catch(e){console.warn('TSETMC offline cache read failed',e);}
+  return [];
+ }
+ async function mergeNativeCache(){
+  const nativeRows=readNativeCache();
+  if(!nativeRows.length)return;
+  const cache=getLocalCache();
+  let changed=false;
+  for(const row of nativeRows){
+   const previous=normalizeItem(cache[row.insCode]);
+   if(!previous||!previous.publishedAt||!row.publishedAt||row.publishedAt>=previous.publishedAt){
+    cache[row.insCode]=row;changed=true;
+   }
+  }
+  if(changed){putLocalCache(cache);await idbPut('messages',cache);}
+  renderCached();
+ }
+ async function syncBackgroundState(){
+  const slots=currentSlots();
+  const watchlist=slots.map(item=>({symbol:String(item.symbol||item.name||''),insCode:String(item.insCode||'')}));
+  const signature=JSON.stringify(watchlist);
+  if(signature!==lastWatchlistSignature){
+   lastWatchlistSignature=signature;
+   try{if(window.AndroidNotifications&&typeof window.AndroidNotifications.setTsetmcWatchlistJson==='function')window.AndroidNotifications.setTsetmcWatchlistJson(signature);}catch(e){console.warn('TSETMC native watchlist sync failed',e);}
+   await idbPut('watchlist',watchlist);
+   await idbPut('messages',getLocalCache());
+  }
+ }
+ // Let the GLOBAL selector persist its current watchlist into the Service
+ // Worker's IndexedDB whenever the user changes selected TSE instruments.
+ window.globalPulseTsetmcSyncBackgroundStore=()=>{void syncBackgroundState();};
  async function fetchMessages(insCode){
   let lastError=null;
   for(const base of endpoints){
@@ -24718,78 +24788,83 @@ async function rahLiveCommodity(item,generation){
   }
   throw lastError||new Error('TSETMC supervisor API unavailable');
  }
+ async function notifySupervisorMessage(item){
+  // The Android foreground service is the single notification owner inside
+  // the APK. The browser page handles only ordinary web/PWA notifications.
+  if(window.AndroidNotifications&&typeof window.AndroidNotifications.setTsetmcWatchlistJson==='function')return;
+  if(!('Notification'in window)||Notification.permission!=='granted')return;
+  const title=String(item.title||'پیام ناظر');
+  const body=String(item.symbol||'')+' ('+[item.date,item.time].filter(Boolean).join(' ')+')';
+  try{
+   const registration=await (navigator.serviceWorker?.getRegistration?.());
+   const options={body,icon:'./icon-192.png',badge:'./icon-192.png',tag:'tse-supervisor-'+item.insCode,renotify:true,requireInteraction:true,timestamp:Date.now(),data:{url:'./'}};
+   if(registration?.showNotification){await registration.showNotification(title,options);}
+   else{const n=new Notification(title,options);n.onclick=()=>{try{window.focus();}catch(e){}};}
+  }catch(e){console.warn('TSETMC supervisor notification failed',e);}
+ }
  async function refresh(){
   if(refreshing)return;
   refreshing=true;
   try{
-   let slots=[];
-   try{if(typeof globalPulseTsetmcGetSlots==='function')slots=globalPulseTsetmcGetSlots();}catch(e){}
-   const unique=slots.filter(x=>x&&/^\d+$/.test(String(x.insCode||'')))
-    .filter((x,i,a)=>a.findIndex(y=>String(y.insCode)===String(x.insCode))===i);
+   await syncBackgroundState();
+   // Paint the last successful snapshot first. It remains visible when every
+   // TSETMC request below fails because the device is offline.
+   await mergeNativeCache();
+   renderCached();
+   const slots=currentSlots();
+   if(!slots.length||navigator.onLine===false)return;
+   const unique=slots.filter((x,i,a)=>a.findIndex(y=>String(y.insCode)===String(x.insCode))===i);
    const rows=await Promise.all(unique.map(async(inst)=>{
     try{
      const msgs=await fetchMessages(inst.insCode);
      if(!msgs.length)return null;
-     const msg=msgs.reduce((latest,item)=>dateTime(item)>dateTime(latest)?item:latest,msgs[0]);
+     const msg=msgs.reduce((latest,item)=>dateTime(item.dEven,item.hEven)>dateTime(latest.dEven,latest.hEven)?item:latest,msgs[0]);
      if(!msg?.tseTitle)return null;
      const messageId=String(msg.tseMsgIdn||'').trim();
      const rawDate=String(msg.dEven||'').trim();
      const rawTime=String(msg.hEven||'').trim();
      const title=String(msg.tseTitle||'').trim();
-     const fingerprint=[messageId,rawDate,rawTime,title].join('|');
-     return {
-      symbol:String(inst.symbol||inst.name||''),insCode:String(inst.insCode),title,
-      messageId,fingerprint,date:dateText(rawDate),time:timeText(rawTime)
-     };
+     const canonicalDate=rawDate.replace(/[^0-9]/g,'');
+     const canonicalTime=rawTime.replace(/[^0-9]/g,'').padStart(6,'0');
+     const fingerprint=[messageId,canonicalDate,canonicalTime,title.replace(/\s+/g,' ').trim()].join('|');
+     return normalizeItem({symbol:String(inst.symbol||inst.name||''),insCode:String(inst.insCode),title,messageId,fingerprint,rawDate,rawTime,date:dateText(rawDate),time:timeText(rawTime),publishedAt:dateTime(rawDate,rawTime)});
     }catch(error){return null;}
    }));
-   const valid=rows.filter(Boolean);
-   host.replaceChildren();
-   if(!valid.length){host.hidden=true;return;}
-   for(const item of valid){
-    const stateKey='global-tse-supervisor-last-'+item.insCode;
-    try{
-     const previous=localStorage.getItem(stateKey);
-     // Older web builds stored only tseMsgIdn. Migrate that value silently so
-     // the first refresh after upgrading does not announce an old message.
-     const legacySameMessage=!!item.messageId&&previous===item.messageId;
-     if(previous!==null&&previous!==item.fingerprint&&!legacySameMessage){
-      if(!window.AndroidNotifications||typeof window.AndroidNotifications.setTsetmcWatchlistJson!=='function'){
-       void notifySupervisorMessage(item);
-      }
-     }
-     if(previous!==item.fingerprint)localStorage.setItem(stateKey,item.fingerprint);
-    }catch(e){}
-    const line=document.createElement('div');line.className='global-tse-supervisor-line';
-    const name=document.createElement('span');name.className='global-tse-supervisor-symbol';name.textContent=item.symbol;
-    const title=document.createElement('span');title.className='global-tse-supervisor-title';title.textContent=' '+item.title;
-    const stamp=document.createElement('span');stamp.className='global-tse-supervisor-date';stamp.textContent=' ('+[item.date,item.time].filter(Boolean).join(' ')+')';
-    line.append(name,title,stamp);host.append(line);
+   const cache=getLocalCache();
+   for(const candidate of rows.filter(Boolean)){
+    const code=candidate.insCode;
+    const previous=normalizeItem(cache[code]);
+    let previousFingerprint=previous?.fingerprint||'';
+    try{if(!previousFingerprint)previousFingerprint=localStorage.getItem('global-tse-supervisor-last-'+code)||'';}catch(e){}
+    const parts=previousFingerprint.split('|');
+    const legacySameMessage=!!candidate.messageId&&previousFingerprint===candidate.messageId;
+    const previousOrder=previous?.publishedAt||(()=>{return parts.length>=3?dateTime(parts[1],parts[2]):0;})();
+    const stale=previousFingerprint&&candidate.publishedAt&&previousOrder&&candidate.publishedAt<previousOrder;
+    if(stale)continue;
+    const sameMessageContent=parts.length>=4&&!!candidate.messageId&&parts[0]===candidate.messageId&&parts[3].replace(/\s+/g,' ').trim()===candidate.title.replace(/\s+/g,' ').trim()&&previousOrder===candidate.publishedAt;
+    const changed=!!previousFingerprint&&previousFingerprint!==candidate.fingerprint&&!legacySameMessage&&!sameMessageContent;
+    // Persist the new value before attempting the notification so a resume,
+    // focus event, or retry cannot announce the same change a second time.
+    cache[code]=candidate;
+    try{localStorage.setItem('global-tse-supervisor-last-'+code,candidate.fingerprint);}catch(e){}
+    if(changed)void notifySupervisorMessage(candidate);
    }
-   host.hidden=false;
+   putLocalCache(cache);
+   await idbPut('messages',cache);
+   renderCached();
+   // Native polling may have completed while browser-side API requests ran.
+   await mergeNativeCache();
   }catch(error){
-   // Keep the last rendered supervisor messages if the network is temporarily down.
+   // The cached rows already rendered above remain visible on temporary failure.
   }finally{refreshing=false;}
  }
- async function notifySupervisorMessage(item){
-  // In the native Android app, NetworkMonitorService owns this notification.
-  // The WebView only renders the messages and never races the native notifier.
-  if(window.AndroidNotifications&&typeof window.AndroidNotifications.setTsetmcWatchlistJson==='function')return;
-  const title=String(item.title||'پیام ناظر');
-  const body=String(item.symbol||'')+' ('+[item.date,item.time].filter(Boolean).join(' ')+')';
-  try{const audio=new Audio('./file/global.mp3');audio.volume=1;await audio.play();}catch(e){}
-  try{
-   if(!('Notification'in window)||Notification.permission!=='granted')return;
-   const registration=await (navigator.serviceWorker?.getRegistration?.());
-   const options={body,icon:'./icon-192.png',tag:'tse-supervisor-'+item.insCode,renotify:true,data:{url:'./'}};
-   if(registration?.showNotification){await registration.showNotification(title,options);}
-   else{const n=new Notification(title,options);n.onclick=()=>{try{window.focus();}catch(e){}};}
-  }catch(e){}
- }
+ // Synchronize saved selections immediately so native polling and web
+ // background sync both know exactly which GLOBAL TSE instruments to follow.
+ try{if(typeof globalPulseTsetmcSyncNative==='function')globalPulseTsetmcSyncNative();}catch(e){}
  void refresh();
- // The old five-minute interval caused late alerts. Poll quickly and also check
- // immediately when connectivity or page visibility returns.
- setInterval(()=>{if(navigator.onLine!==false)void refresh();},20000);
+ // Faster page polling for desktop/web use. The Android native service is
+ // independent of WebView timers and continues while the app is minimized.
+ setInterval(()=>{if(navigator.onLine!==false)void refresh();},15000);
  window.addEventListener('online',()=>void refresh());
  window.addEventListener('focus',()=>void refresh());
  document.addEventListener('visibilitychange',()=>{if(!document.hidden)void refresh();});

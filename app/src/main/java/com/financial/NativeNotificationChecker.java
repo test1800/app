@@ -1453,6 +1453,7 @@ public final class NativeNotificationChecker {
      * requests from blocking price/signal notification checks.
      */
     public static void checkTsetmcSupervisorMessagesIfNeeded(Context context) {
+        if (context == null) return;
         Context app = context.getApplicationContext();
         SharedPreferences sp = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         if (!sp.getBoolean("tsetmc_watchlist_configured", false)) return;
@@ -1473,7 +1474,7 @@ public final class NativeNotificationChecker {
                 try {
                     fetchTsetmcSupervisorMessage(app, sp, symbol, code);
                 } catch (Throwable ignored) {
-                    // A failed poll never changes the saved message fingerprint.
+                    // A failed poll never changes the saved message or fingerprint.
                 } finally {
                     synchronized (SUPERVISOR_MESSAGES_LOCK) {
                         SUPERVISOR_MESSAGES_IN_FLIGHT.remove(code);
@@ -1481,6 +1482,70 @@ public final class NativeNotificationChecker {
                 }
             });
         }
+    }
+
+    /** Local snapshot used by the GLOBAL panel when internet access is absent. */
+    public static String getTsetmcSupervisorMessagesJson(Context context) {
+        JSONArray output = new JSONArray();
+        if (context == null) return output.toString();
+        Context app = context.getApplicationContext();
+        SharedPreferences sp = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        if (!sp.getBoolean("tsetmc_watchlist_configured", false)) return output.toString();
+
+        JSONArray configured = readConfiguredTsetmcWatchlist(app);
+        for (int i = 0; i < configured.length(); i++) {
+            JSONObject instrument = configured.optJSONObject(i);
+            if (instrument == null) continue;
+            String code = instrument.optString("insCode", "").trim();
+            String symbol = instrument.optString("symbol", "").trim();
+            if (code.isEmpty() || symbol.isEmpty()) continue;
+            try {
+                String raw = sp.getString("tse_supervisor_cache_" + code, "");
+                if (raw.isEmpty()) continue;
+                JSONObject item = new JSONObject(raw);
+                item.put("symbol", symbol);
+                item.put("insCode", code);
+                output.put(item);
+            } catch (Exception ignored) {
+            }
+        }
+        return output.toString();
+    }
+
+    private static String supervisorCanonicalDigits(String value, int minLength) {
+        String digits = value == null ? "" : value.replaceAll("[^0-9]", "");
+        if (minLength > 0) {
+            while (digits.length() < minLength) digits = "0" + digits;
+        }
+        return digits;
+    }
+
+    private static long supervisorMessageOrder(String date, String time) {
+        try {
+            String d = supervisorCanonicalDigits(date, 8);
+            String t = supervisorCanonicalDigits(time, 6);
+            if (d.isEmpty()) return 0L;
+            long day = Long.parseLong(d);
+            long clock = t.isEmpty() ? 0L : Long.parseLong(t);
+            return day * 1_000_000L + clock;
+        } catch (Exception ignored) {
+            return 0L;
+        }
+    }
+
+    private static long supervisorOrderFromFingerprint(String fingerprint) {
+        if (fingerprint == null || fingerprint.isEmpty()) return 0L;
+        String[] parts = fingerprint.split("\\|", 4);
+        return parts.length >= 3 ? supervisorMessageOrder(parts[1], parts[2]) : 0L;
+    }
+
+    private static boolean supervisorFingerprintIsSameMessage(
+            String previous, String messageId, String normalizedTitle, long publishedAt) {
+        if (previous == null || previous.isEmpty() || messageId == null || messageId.isEmpty()) return false;
+        String[] parts = previous.split("\\|", 4);
+        if (parts.length < 4 || !messageId.equals(parts[0]) || !normalizedTitle.equals(parts[3])) return false;
+        long previousOrder = supervisorMessageOrder(parts[1], parts[2]);
+        return previousOrder == publishedAt;
     }
 
     private static JSONObject fetchTsetmcSupervisorMessagePayload(String insCode) throws Exception {
@@ -1530,24 +1595,65 @@ public final class NativeNotificationChecker {
         if (title.isEmpty()) return;
         String date = latest.optString("dEven", "").trim();
         String time = latest.optString("hEven", "").trim();
-        // Some TSETMC responses omit tseMsgIdn or reuse it. Include the
-        // publication date/time and title so actual content edits are seen.
-        String fingerprint = messageId + "|" + date + "|" + time + "|" + title;
+        String normalizedTitle = title.replaceAll("\\s+", " ").trim();
+        String normalizedDate = supervisorCanonicalDigits(date, 8);
+        String normalizedTime = supervisorCanonicalDigits(time, 6);
+        // TSETMC can omit/reuse tseMsgIdn. Include canonical publication
+        // time and normalized content so only real message changes alert.
+        String fingerprint = messageId + "|" + normalizedDate + "|" + normalizedTime + "|" + normalizedTitle;
         String stateKey = "tse_supervisor_last_" + code;
+        String cacheKey = "tse_supervisor_cache_" + code;
         String previous = sp.getString(stateKey, null);
+        long candidateOrder = supervisorMessageOrder(date, time);
+
+        JSONObject cached = new JSONObject();
+        cached.put("symbol", symbol);
+        cached.put("insCode", code);
+        cached.put("title", title);
+        cached.put("messageId", messageId);
+        cached.put("fingerprint", fingerprint);
+        cached.put("rawDate", date);
+        cached.put("rawTime", time);
+        cached.put("publishedAt", candidateOrder);
+
+        JSONObject oldCache = null;
+        try {
+            String oldJson = sp.getString(cacheKey, "");
+            if (!oldJson.isEmpty()) oldCache = new JSONObject(oldJson);
+        } catch (Exception ignored) {
+        }
+        long previousOrder = oldCache == null
+                ? supervisorOrderFromFingerprint(previous)
+                : oldCache.optLong("publishedAt", supervisorOrderFromFingerprint(previous));
+
+        // TSETMC occasionally returns an older/incomplete snapshot after a
+        // newer one. Ignore regressions instead of replacing the cache or
+        // announcing a stale message as a new event.
+        if (previous != null && !previous.isEmpty()
+                && candidateOrder > 0L && previousOrder > 0L
+                && candidateOrder < previousOrder) {
+            return;
+        }
 
         // Migrate old builds' ID-only state without replaying the current
-        // message as a false notification after this upgrade.
+        // message as a false notification after upgrading the app.
         boolean legacySameMessage = !messageId.isEmpty() && messageId.equals(previous);
-        if (previous != null && !previous.isEmpty()
-                && !previous.equals(fingerprint) && !legacySameMessage) {
+        boolean sameMessageContent = supervisorFingerprintIsSameMessage(
+                previous, messageId, normalizedTitle, candidateOrder);
+        boolean messageChanged = previous != null && !previous.isEmpty()
+                && !previous.equals(fingerprint) && !legacySameMessage && !sameMessageContent;
+        if (messageChanged) {
             String stamp = date + (time.isEmpty() ? "" : " " + time);
             NotificationHelper.show(context, "TSE_SUPERVISOR",
                     symbol + " • پیام ناظر", title + (stamp.isEmpty() ? "" : " • " + stamp), false);
         }
-        if (!fingerprint.equals(previous)) {
-            sp.edit().putString(stateKey, fingerprint).apply();
-        }
+
+        // Save both the comparison fingerprint and the complete message text.
+        // The latter powers the GLOBAL panel while offline or after app restart.
+        sp.edit()
+                .putString(stateKey, fingerprint)
+                .putString(cacheKey, cached.toString())
+                .apply();
     }
 
     private static void checkGlobalPulse(Context context) {

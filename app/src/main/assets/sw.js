@@ -1,4 +1,4 @@
-const CACHE_NAME = "financial-dashboard-v27";
+const CACHE_NAME = "financial-dashboard-v28";
 
 const STATIC_FILES = [
 
@@ -832,3 +832,170 @@ self.addEventListener(
     }
 
 );
+
+
+/* =====================================================
+   TSETMC SUPERVISOR MESSAGE BACKGROUND CHECK
+   Periodic Background Sync is browser/OS controlled. It
+   is used only when there is no open page; the page owns
+   foreground polling and Android uses its native service.
+===================================================== */
+const TSE_SUPERVISOR_DB = "financial-dashboard-tse-supervisor-v1";
+const TSE_SUPERVISOR_STORE = "state";
+
+function openSupervisorDb() {
+    return new Promise((resolve, reject) => {
+        const request = indexedDB.open(TSE_SUPERVISOR_DB, 1);
+        request.onupgradeneeded = () => {
+            try {
+                if (!request.result.objectStoreNames.contains(TSE_SUPERVISOR_STORE)) {
+                    request.result.createObjectStore(TSE_SUPERVISOR_STORE);
+                }
+            } catch (error) {}
+        };
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error || new Error("Supervisor DB unavailable"));
+    });
+}
+
+async function supervisorDbGet(key) {
+    let db;
+    try {
+        db = await openSupervisorDb();
+        return await new Promise((resolve, reject) => {
+            const tx = db.transaction(TSE_SUPERVISOR_STORE, "readonly");
+            const request = tx.objectStore(TSE_SUPERVISOR_STORE).get(key);
+            request.onsuccess = () => resolve(request.result);
+            request.onerror = () => reject(request.error);
+        });
+    } finally {
+        try { db?.close(); } catch (error) {}
+    }
+}
+
+async function supervisorDbPut(key, value) {
+    let db;
+    try {
+        db = await openSupervisorDb();
+        await new Promise((resolve, reject) => {
+            const tx = db.transaction(TSE_SUPERVISOR_STORE, "readwrite");
+            tx.objectStore(TSE_SUPERVISOR_STORE).put(value, key);
+            tx.oncomplete = resolve;
+            tx.onerror = () => reject(tx.error);
+            tx.onabort = () => reject(tx.error || new Error("Supervisor DB write aborted"));
+        });
+    } finally {
+        try { db?.close(); } catch (error) {}
+    }
+}
+
+function tseDigits(value) {
+    const digits = String(value ?? "").replace(/[^0-9]/g, "");
+    return digits ? Number(digits) : 0;
+}
+
+function tsePublishedOrder(date, time) {
+    return tseDigits(date) * 1000000 + tseDigits(time);
+}
+
+async function checkTseSupervisorMessagesInBackground() {
+    // Do not race an active page. It performs the same check with the same
+    // cache and can display its results immediately in the GLOBAL panel.
+    try {
+        const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+        if (windows && windows.length) return;
+
+        const watchlist = await supervisorDbGet("watchlist");
+        if (!Array.isArray(watchlist) || !watchlist.length) return;
+
+        const cache = (await supervisorDbGet("messages")) || {};
+        const endpoints = [
+            "https://cdn.tsetmc.com/api/Msg/GetMsgByInsCode/",
+            "https://cdn10.tsetmc.com/api/Msg/GetMsgByInsCode/"
+        ];
+
+        for (const instrument of watchlist) {
+            const code = String(instrument?.insCode || "").trim();
+            const symbol = String(instrument?.symbol || "").trim();
+            if (!/^\d+$/.test(code) || !symbol) continue;
+
+            let messages = null;
+            for (const base of endpoints) {
+                try {
+                    const response = await fetch(base + encodeURIComponent(code) + "?t=" + Date.now(), {
+                        method: "GET",
+                        headers: { Accept: "application/json" },
+                        cache: "no-store",
+                        credentials: "omit"
+                    });
+                    if (!response.ok) throw new Error("TSETMC HTTP " + response.status);
+                    const payload = await response.json();
+                    if (!Array.isArray(payload?.msg)) throw new Error("TSETMC message list unavailable");
+                    messages = payload.msg;
+                    break;
+                } catch (error) {}
+            }
+            if (!Array.isArray(messages) || !messages.length) continue;
+
+            let latest = messages[0];
+            for (const message of messages) {
+                if (tsePublishedOrder(message?.dEven, message?.hEven) >
+                    tsePublishedOrder(latest?.dEven, latest?.hEven)) {
+                    latest = message;
+                }
+            }
+
+            const title = String(latest?.tseTitle || "").trim();
+            if (!title) continue;
+            const messageId = String(latest?.tseMsgIdn || "").trim();
+            const rawDate = String(latest?.dEven || "").trim();
+            const rawTime = String(latest?.hEven || "").trim();
+            const canonicalDate = rawDate.replace(/[^0-9]/g, "");
+            const canonicalTime = rawTime.replace(/[^0-9]/g, "").padStart(6, "0");
+            const fingerprint = [messageId, canonicalDate, canonicalTime, title.replace(/\s+/g, " ").trim()].join("|");
+            const publishedAt = tsePublishedOrder(rawDate, rawTime);
+            const previous = cache[code] && typeof cache[code] === "object" ? cache[code] : null;
+            const previousFingerprint = String(previous?.fingerprint || "");
+            const previousOrder = Number(previous?.publishedAt || 0);
+            const stale = previousFingerprint && publishedAt > 0 && previousOrder > 0 && publishedAt < previousOrder;
+            if (stale) continue;
+
+            const changed = !!previousFingerprint && previousFingerprint !== fingerprint &&
+                !(messageId && previousFingerprint === messageId);
+            const item = {
+                symbol,
+                insCode: code,
+                title,
+                messageId,
+                fingerprint,
+                rawDate,
+                rawTime,
+                publishedAt
+            };
+            cache[code] = item;
+
+            if (changed && self.Notification && Notification.permission === "granted") {
+                await self.registration.showNotification(symbol + " • پیام ناظر", {
+                    body: title + (rawDate ? " • " + rawDate : "") + (rawTime ? " " + rawTime : ""),
+                    icon: "./icon-192.png",
+                    badge: "./icon-192.png",
+                    tag: "tse-supervisor-" + code,
+                    renotify: true,
+                    requireInteraction: true,
+                    timestamp: Date.now(),
+                    data: { url: "./" }
+                });
+            }
+        }
+
+        await supervisorDbPut("messages", cache);
+    } catch (error) {
+        // A temporary network/storage failure must not discard the last cache.
+    }
+}
+
+self.addEventListener("periodicsync", event => {
+    if (event.tag === "financial-dashboard-background-check") {
+        event.waitUntil(checkTseSupervisorMessagesInBackground());
+    }
+});

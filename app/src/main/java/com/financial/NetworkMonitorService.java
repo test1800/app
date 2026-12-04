@@ -34,7 +34,7 @@ public class NetworkMonitorService extends Service {
                 NativeNotificationChecker.checkTsetmcSupervisorMessagesIfNeeded(NetworkMonitorService.this);
             } catch (Throwable ignored) {
             }
-            supervisorMessageHandler.postDelayed(this, 15_000L);
+            supervisorMessageHandler.postDelayed(this, 10_000L);
         }
     };
     private final Runnable dashboardRefreshRunnable = new Runnable() {
@@ -184,7 +184,7 @@ public class NetworkMonitorService extends Service {
         crossoverHandler.post(crossoverRefreshRunnable);
         cryptoSignalHandler.post(cryptoSignalRefreshRunnable);
         scheduleNotificationHandler.post(scheduleNotificationRunnable);
-        // Run immediately on startup, then keep checking every 15 seconds.
+        // Run immediately on startup, then keep checking every 10 seconds.
         supervisorMessageHandler.post(supervisorMessageRunnable);
     }
 
@@ -230,15 +230,10 @@ public class NetworkMonitorService extends Service {
                 .getBoolean(KEY_LAST_ONLINE, online);
 
         if (!previous && online) {
-            // Do not wait for the next polling tick after a reconnection.
+            // Recheck the selected TSE symbols immediately after connectivity
+            // is validated. A connection event alone is not a user notification;
+            // TSE alerts are emitted only if the message fingerprint has changed.
             NativeNotificationChecker.checkTsetmcSupervisorMessagesIfNeeded(this);
-            NotificationHelper.show(
-                    this,
-                    "MONITOR",
-                    "Financial Dashboard",
-                    "Internet connection restored. Dashboard can refresh its data.",
-                    false
-            );
         }
 
         getSharedPreferences(PREFS, MODE_PRIVATE)

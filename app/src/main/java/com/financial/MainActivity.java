@@ -359,11 +359,27 @@ public class MainActivity extends Activity {
                 context.getSharedPreferences("native_notification_engine", Context.MODE_PRIVATE)
                         .edit()
                         .putString("tsetmc_watchlist_json", list.toString())
-                        .putBoolean("tsetmc_watchlist_configured", true)
+                        .putBoolean("tsetmc_watchlist_configured", list.length() > 0)
                         .apply();
+
+                // Start the first fetch as soon as the user saves/changes the
+                // selected TSE symbols. The service keeps polling afterwards.
+                if (list.length() > 0) {
+                    NativeNotificationChecker.checkTsetmcSupervisorMessagesIfNeeded(context);
+                }
             } catch (Exception ignored) {
                 // Invalid configuration must never interrupt the dashboard UI.
             }
+        }
+
+        /**
+         * Returns the last successfully fetched supervisor messages for the
+         * currently selected TSE symbols. This is intentionally local-only so
+         * the GLOBAL panel remains populated while the device is offline.
+         */
+        @JavascriptInterface
+        public String getTsetmcSupervisorMessagesJson() {
+            return NativeNotificationChecker.getTsetmcSupervisorMessagesJson(context);
         }
 
         @JavascriptInterface
