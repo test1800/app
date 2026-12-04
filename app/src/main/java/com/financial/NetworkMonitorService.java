@@ -24,6 +24,19 @@ public class NetworkMonitorService extends Service {
     private boolean registered = false;
 
     private final Handler dashboardHandler = new Handler(Looper.getMainLooper());
+    // TSETMC supervisor messages are polled independently of whether the
+    // Activity/WebView is currently visible. This keeps foreground, minimized
+    // and closed-task Android notification delivery on the same fast cadence.
+    private final Handler supervisorMessageHandler = new Handler(Looper.getMainLooper());
+    private final Runnable supervisorMessageRunnable = new Runnable() {
+        @Override public void run() {
+            try {
+                NativeNotificationChecker.checkTsetmcSupervisorMessagesIfNeeded(NetworkMonitorService.this);
+            } catch (Throwable ignored) {
+            }
+            supervisorMessageHandler.postDelayed(this, 15_000L);
+        }
+    };
     private final Runnable dashboardRefreshRunnable = new Runnable() {
         @Override public void run() {
             // Use exactly one notification engine at a time.
@@ -171,6 +184,8 @@ public class NetworkMonitorService extends Service {
         crossoverHandler.post(crossoverRefreshRunnable);
         cryptoSignalHandler.post(cryptoSignalRefreshRunnable);
         scheduleNotificationHandler.post(scheduleNotificationRunnable);
+        // Run immediately on startup, then keep checking every 15 seconds.
+        supervisorMessageHandler.post(supervisorMessageRunnable);
     }
 
     private android.app.Notification buildForegroundNotification() {
@@ -215,6 +230,8 @@ public class NetworkMonitorService extends Service {
                 .getBoolean(KEY_LAST_ONLINE, online);
 
         if (!previous && online) {
+            // Do not wait for the next polling tick after a reconnection.
+            NativeNotificationChecker.checkTsetmcSupervisorMessagesIfNeeded(this);
             NotificationHelper.show(
                     this,
                     "MONITOR",
@@ -285,6 +302,7 @@ public class NetworkMonitorService extends Service {
         cryptoSignalHandler.removeCallbacksAndMessages(null);
         crossoverHandler.removeCallbacksAndMessages(null);
         scheduleNotificationHandler.removeCallbacksAndMessages(null);
+        supervisorMessageHandler.removeCallbacksAndMessages(null);
         NativeChatMonitor.stop();
         if (connectivityManager != null && networkCallback != null && registered) {
             try {

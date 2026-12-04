@@ -116,6 +116,13 @@ public final class NativeNotificationChecker {
     private static volatile boolean signalMatrixRunning = false;
     private static volatile boolean cryptoSignalRunning = false;
     private static volatile boolean scheduleRunning = false;
+    private static final Object SUPERVISOR_MESSAGES_LOCK = new Object();
+    private static final Set<String> SUPERVISOR_MESSAGES_IN_FLIGHT = new HashSet<>();
+    private static final ExecutorService SUPERVISOR_MESSAGES_EXECUTOR = Executors.newFixedThreadPool(4, r -> {
+        Thread t = new Thread(r, "financial-tsetmc-supervisor-notifications");
+        t.setDaemon(true);
+        return t;
+    });
 
     private NativeNotificationChecker() {}
 
@@ -1393,9 +1400,8 @@ public final class NativeNotificationChecker {
 
     private static void checkTsetmcPulse(Context context) {
         SharedPreferences sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        // Supervisor-message monitoring is independent of trading hours and runs
-        // for the configured GLOBAL/TSE instruments while the native monitor is active.
-        checkTsetmcSupervisorMessages(context, sp);
+        // Supervisor messages have their own fast poller. Do not couple them to
+        // this price/market-hours check or its background-only notification owner.
         if (!isTsetmcLiveWindow()) return;
         long now = System.currentTimeMillis();
         long lastFetch = sp.getLong("tsetmc_last_fetch", 0L);
@@ -1440,44 +1446,107 @@ public final class NativeNotificationChecker {
     }
 
 
-    private static void checkTsetmcSupervisorMessages(Context context, SharedPreferences sp) {
+    /**
+     * Dedicated TSETMC supervisor-message monitor. Unlike the dashboard's other
+     * notification paths, this runs in foreground, minimized and closed-app states.
+     * The service calls it frequently; an independent executor prevents slow TSE
+     * requests from blocking price/signal notification checks.
+     */
+    public static void checkTsetmcSupervisorMessagesIfNeeded(Context context) {
+        Context app = context.getApplicationContext();
+        SharedPreferences sp = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         if (!sp.getBoolean("tsetmc_watchlist_configured", false)) return;
-        JSONArray configured = readConfiguredTsetmcWatchlist(context);
+        if (!isValidatedInternetAvailable(app)) return;
+
+        JSONArray configured = readConfiguredTsetmcWatchlist(app);
         for (int i = 0; i < configured.length(); i++) {
             JSONObject instrument = configured.optJSONObject(i);
             if (instrument == null) continue;
             String symbol = instrument.optString("symbol", "").trim();
             String code = instrument.optString("insCode", "").trim();
             if (symbol.isEmpty() || !code.matches("\\d+")) continue;
-            try {
-                JSONObject root = new JSONObject(httpGet(TSE_CDN_API_BASE + "Msg/GetMsgByInsCode/" + code));
-                JSONArray messages = root.optJSONArray("msg");
-                if (messages == null || messages.length() == 0) continue;
-                JSONObject latest = null;
-                long latestKey = Long.MIN_VALUE;
-                for (int j = 0; j < messages.length(); j++) {
-                    JSONObject item = messages.optJSONObject(j);
-                    if (item == null) continue;
-                    long date = item.optLong("dEven", 0L);
-                    long time = item.optLong("hEven", 0L);
-                    long key = date * 1_000_000L + time;
-                    if (key > latestKey) { latestKey = key; latest = item; }
-                }
-                if (latest == null) continue;
-                String messageId = latest.optString("tseMsgIdn", "").trim();
-                String title = latest.optString("tseTitle", "").trim();
-                if (messageId.isEmpty() || title.isEmpty()) continue;
-                String stateKey = "tse_supervisor_last_" + code;
-                String previous = sp.getString(stateKey, null);
-                // First successful fetch establishes a baseline; don't notify old news.
-                if (previous != null && !previous.equals(messageId)) {
-                    NotificationHelper.show(context, "GLOBAL",
-                            symbol + " • پیام ناظر", title, false);
-                }
-                if (!messageId.equals(previous)) sp.edit().putString(stateKey, messageId).apply();
-            } catch (Exception ignored) {
-                // A failed symbol must not prevent checks for the remaining symbols.
+
+            synchronized (SUPERVISOR_MESSAGES_LOCK) {
+                if (!SUPERVISOR_MESSAGES_IN_FLIGHT.add(code)) continue;
             }
+            SUPERVISOR_MESSAGES_EXECUTOR.execute(() -> {
+                try {
+                    fetchTsetmcSupervisorMessage(app, sp, symbol, code);
+                } catch (Throwable ignored) {
+                    // A failed poll never changes the saved message fingerprint.
+                } finally {
+                    synchronized (SUPERVISOR_MESSAGES_LOCK) {
+                        SUPERVISOR_MESSAGES_IN_FLIGHT.remove(code);
+                    }
+                }
+            });
+        }
+    }
+
+    private static JSONObject fetchTsetmcSupervisorMessagePayload(String insCode) throws Exception {
+        String[] bases = new String[]{TSE_CDN_API_BASE, "https://cdn10.tsetmc.com/api/"};
+        Exception firstError = null;
+        for (String base : bases) {
+            try {
+                String url = base + "Msg/GetMsgByInsCode/" + insCode
+                        + "?t=" + System.currentTimeMillis();
+                JSONObject payload = new JSONObject(httpGet(url));
+                if (payload.optJSONArray("msg") == null) {
+                    throw new IllegalStateException("TSETMC supervisor response has no message list");
+                }
+                return payload;
+            } catch (Exception error) {
+                if (firstError == null) firstError = error;
+            }
+        }
+        throw firstError == null
+                ? new IllegalStateException("TSETMC supervisor API unavailable")
+                : firstError;
+    }
+
+    private static void fetchTsetmcSupervisorMessage(Context context, SharedPreferences sp,
+                                                       String symbol, String code) throws Exception {
+        JSONObject root = fetchTsetmcSupervisorMessagePayload(code);
+        JSONArray messages = root.optJSONArray("msg");
+        if (messages == null || messages.length() == 0) return;
+
+        JSONObject latest = null;
+        long latestKey = Long.MIN_VALUE;
+        for (int j = 0; j < messages.length(); j++) {
+            JSONObject item = messages.optJSONObject(j);
+            if (item == null) continue;
+            long date = item.optLong("dEven", 0L);
+            long time = item.optLong("hEven", 0L);
+            long key = date * 1_000_000L + time;
+            if (key > latestKey) {
+                latestKey = key;
+                latest = item;
+            }
+        }
+        if (latest == null) return;
+
+        String messageId = latest.optString("tseMsgIdn", "").trim();
+        String title = latest.optString("tseTitle", "").trim();
+        if (title.isEmpty()) return;
+        String date = latest.optString("dEven", "").trim();
+        String time = latest.optString("hEven", "").trim();
+        // Some TSETMC responses omit tseMsgIdn or reuse it. Include the
+        // publication date/time and title so actual content edits are seen.
+        String fingerprint = messageId + "|" + date + "|" + time + "|" + title;
+        String stateKey = "tse_supervisor_last_" + code;
+        String previous = sp.getString(stateKey, null);
+
+        // Migrate old builds' ID-only state without replaying the current
+        // message as a false notification after this upgrade.
+        boolean legacySameMessage = !messageId.isEmpty() && messageId.equals(previous);
+        if (previous != null && !previous.isEmpty()
+                && !previous.equals(fingerprint) && !legacySameMessage) {
+            String stamp = date + (time.isEmpty() ? "" : " " + time);
+            NotificationHelper.show(context, "TSE_SUPERVISOR",
+                    symbol + " • پیام ناظر", title + (stamp.isEmpty() ? "" : " • " + stamp), false);
+        }
+        if (!fingerprint.equals(previous)) {
+            sp.edit().putString(stateKey, fingerprint).apply();
         }
     }
 
@@ -2608,7 +2677,8 @@ public final class NativeNotificationChecker {
             connection.setRequestMethod("GET");
             connection.setRequestProperty("Accept", "application/json,text/plain,*/*");
             connection.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36");
-            if ("cdn.tsetmc.com".equalsIgnoreCase(url.getHost())) {
+            if ("cdn.tsetmc.com".equalsIgnoreCase(url.getHost())
+                    || "cdn10.tsetmc.com".equalsIgnoreCase(url.getHost())) {
                 connection.setRequestProperty("Referer", "https://www.tsetmc.com/");
                 connection.setRequestProperty("Origin", "https://www.tsetmc.com");
                 connection.setRequestProperty("Accept-Language", "fa-IR,fa;q=0.9,en-US;q=0.8,en;q=0.7");

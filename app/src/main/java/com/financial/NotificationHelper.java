@@ -188,7 +188,7 @@ public final class NotificationHelper {
             return CHANNEL_DASHBOARD_USD;
         }
         if ("GLOBAL_PULSE".equalsIgnoreCase(type) || "GLOBAL_TIME".equalsIgnoreCase(type)
-                || "GLOBAL".equalsIgnoreCase(type)) {
+                || "GLOBAL".equalsIgnoreCase(type) || "TSE_SUPERVISOR".equalsIgnoreCase(type)) {
             return CHANNEL_GLOBAL;
         }
         if ("FEAR_GREED".equalsIgnoreCase(type)) return CHANNEL_FEAR_GREED;
@@ -241,7 +241,8 @@ public final class NotificationHelper {
                         || "RFKJ".equalsIgnoreCase(type)
                         || "BUY".equalsIgnoreCase(type)
                         || "SELL".equalsIgnoreCase(type)
-                        || "CRYPTO_SIGNAL".equalsIgnoreCase(type);
+                        || "CRYPTO_SIGNAL".equalsIgnoreCase(type)
+                        || "TSE_SUPERVISOR".equalsIgnoreCase(type);
         boolean chatMessage = "CHAT".equalsIgnoreCase(type);
         if (!ongoing && !criticalMarketAlert && !chatMessage && isBurstBlocked(context)) {
             return;
@@ -276,6 +277,7 @@ public final class NotificationHelper {
         // Signal Matrix notifications open the app when tapped, including
         // notifications generated while the app is closed/backgrounded.
         if (!ongoing && (chatMessage
+                || "TSE_SUPERVISOR".equalsIgnoreCase(type)
                 || "SIGNAL_MATRIX".equalsIgnoreCase(type)
                 || "RFKJ".equalsIgnoreCase(type))) {
             Intent openAppIntent = new Intent(context, MainActivity.class);
@@ -292,7 +294,7 @@ public final class NotificationHelper {
 
             PendingIntent contentIntent = PendingIntent.getActivity(
                     context,
-                    chatMessage ? 4182 : 4181,
+                    chatMessage ? 4182 : ("TSE_SUPERVISOR".equalsIgnoreCase(type) ? 4183 : 4181),
                     openAppIntent,
                     pendingFlags
             );
@@ -445,6 +447,7 @@ public final class NotificationHelper {
         if ("RFKJ_BLUE".equalsIgnoreCase(type)) return R.raw.matrisabi;
         if ("CROSSOVER".equalsIgnoreCase(type)) return R.raw.crossover;
         if ("GLOBAL_PULSE".equalsIgnoreCase(type) || "GLOBAL_TIME".equalsIgnoreCase(type)
+                || "GLOBAL".equalsIgnoreCase(type) || "TSE_SUPERVISOR".equalsIgnoreCase(type)
                 || "FEAR_GREED".equalsIgnoreCase(type)) return R.raw.global;
         if ("RFKJ_WHITE".equalsIgnoreCase(type)) return R.raw.matrissefid;
         if ("SIGNAL_MATRIX".equalsIgnoreCase(type) || "RFKJ".equalsIgnoreCase(type)) {
