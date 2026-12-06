@@ -967,7 +967,11 @@ public class MainActivity extends Activity {
 
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
+        // Keep the WebView's persistent browser stores available across Activity
+        // recreation and full app restarts. RAHDATA chart history is restored from
+        // IndexedDB/localStorage before any remote refresh is allowed to run.
         settings.setDomStorageEnabled(true);
+        settings.setDatabaseEnabled(true);
         settings.setAllowFileAccess(true);
         settings.setAllowContentAccess(true);
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
