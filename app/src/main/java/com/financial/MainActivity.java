@@ -28,6 +28,8 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.ValueCallback;
 import android.graphics.Rect;
 import android.view.WindowInsets;
@@ -35,6 +37,9 @@ import android.view.HapticFeedbackConstants;
 import android.widget.FrameLayout;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.FileInputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
@@ -44,6 +49,8 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -65,6 +72,16 @@ public class MainActivity extends Activity {
 
     private static final String LOCAL_INDEX_URL =
             "file:///android_asset/index.html";
+
+    // The chart iframe documents all use this immutable Lightweight Charts build.
+    // Android WebView's in-memory iframe cache disappears with the Activity, so
+    // keep this one static asset in app-private files and serve it locally after
+    // the first successful download. This avoids a CDN round trip on every cold start.
+    private static final String LIGHTWEIGHT_CHARTS_PATH =
+            "/lightweight-charts@5.0.8/dist/lightweight-charts.standalone.production.js";
+    private static final String LIGHTWEIGHT_CHARTS_FALLBACK_URL =
+            "https://cdn.jsdelivr.net/npm/lightweight-charts@5.0.8/dist/lightweight-charts.standalone.production.js";
+    private static final Object CHART_LIBRARY_CACHE_LOCK = new Object();
 
     private static final int TSETMC_HTTP_TIMEOUT_MS = 7000;
     private static final int EXTERNAL_API_HTTP_TIMEOUT_MS = 15000;
@@ -103,6 +120,117 @@ public class MainActivity extends Activity {
         } finally {
             if (connection != null) connection.disconnect();
         }
+    }
+
+    private boolean isLightweightChartsRequest(String urlString) {
+        try {
+            Uri uri = Uri.parse(urlString);
+            String host = uri.getHost();
+            String path = uri.getPath();
+            return "unpkg.com".equalsIgnoreCase(host)
+                    && LIGHTWEIGHT_CHARTS_PATH.equals(path);
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private WebResourceResponse createChartLibraryResponse(InputStream stream) {
+        Map<String, String> headers = new HashMap<>();
+        headers.put("Cache-Control", "public, max-age=31536000, immutable");
+        headers.put("Access-Control-Allow-Origin", "*");
+        headers.put("X-Content-Type-Options", "nosniff");
+        return new WebResourceResponse(
+                "application/javascript", "UTF-8", 200, "OK", headers, stream
+        );
+    }
+
+    private byte[] downloadChartLibrary(String urlString) throws Exception {
+        HttpURLConnection connection = null;
+        try {
+            connection = (HttpURLConnection) new URL(urlString).openConnection();
+            connection.setInstanceFollowRedirects(true);
+            connection.setConnectTimeout(5000);
+            connection.setReadTimeout(12000);
+            connection.setRequestMethod("GET");
+            connection.setRequestProperty("Accept", "*/*");
+            connection.setRequestProperty("Accept-Encoding", "identity");
+            connection.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36");
+            int code = connection.getResponseCode();
+            if (code < 200 || code >= 300) throw new IllegalStateException("Chart library HTTP " + code);
+            try (InputStream input = connection.getInputStream();
+                 ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+                byte[] buffer = new byte[16 * 1024];
+                int count;
+                while ((count = input.read(buffer)) != -1) {
+                    output.write(buffer, 0, count);
+                    if (output.size() > 4 * 1024 * 1024) {
+                        throw new IllegalStateException("Chart library response is unexpectedly large");
+                    }
+                }
+                byte[] bytes = output.toByteArray();
+                if (bytes.length < 100 * 1024) {
+                    throw new IllegalStateException("Chart library response is incomplete");
+                }
+                return bytes;
+            }
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
+    }
+
+    private WebResourceResponse interceptAndCacheChartLibrary(String urlString) {
+        if (!isLightweightChartsRequest(urlString)) return null;
+        synchronized (CHART_LIBRARY_CACHE_LOCK) {
+            File cacheDirectory = new File(getFilesDir(), "rahdata-web-assets");
+            File cacheFile = new File(cacheDirectory, "lightweight-charts-5.0.8.standalone.production.js");
+            try {
+                if (cacheFile.isFile() && cacheFile.length() >= 100 * 1024) {
+                    return createChartLibraryResponse(new FileInputStream(cacheFile));
+                }
+                if (cacheFile.exists()) cacheFile.delete();
+                byte[] bytes;
+                try {
+                    bytes = downloadChartLibrary(urlString);
+                } catch (Exception primaryError) {
+                    // unpkg can be slow or inaccessible on some networks. The
+                    // matching jsDelivr copy has exactly the same pinned version.
+                    bytes = downloadChartLibrary(LIGHTWEIGHT_CHARTS_FALLBACK_URL);
+                }
+                if (!cacheDirectory.exists() && !cacheDirectory.mkdirs()) {
+                    throw new IllegalStateException("Could not create chart asset cache directory");
+                }
+                File temporary = new File(cacheDirectory, cacheFile.getName() + ".tmp");
+                try (FileOutputStream output = new FileOutputStream(temporary, false)) {
+                    output.write(bytes);
+                    output.flush();
+                    output.getFD().sync();
+                }
+                if (!temporary.renameTo(cacheFile)) {
+                    try (InputStream input = new ByteArrayInputStream(bytes);
+                         FileOutputStream output = new FileOutputStream(cacheFile, false)) {
+                        byte[] buffer = new byte[16 * 1024];
+                        int count;
+                        while ((count = input.read(buffer)) != -1) output.write(buffer, 0, count);
+                        output.flush();
+                    }
+                    temporary.delete();
+                }
+                return createChartLibraryResponse(new ByteArrayInputStream(bytes));
+            } catch (Exception error) {
+                android.util.Log.w("FinancialDashboard", "Persistent chart library cache unavailable; allowing WebView network fallback", error);
+                return null;
+            }
+        }
+    }
+
+    private void dispatchRahdataLifecycleEvent(String eventName) {
+        WebView view = webView;
+        if (view == null || eventName == null) return;
+        String safeName = eventName.replaceAll("[^A-Za-z0-9_-]", "");
+        view.evaluateJavascript(
+                "(function(){try{window.dispatchEvent(new Event('" + safeName + "'));}catch(e){}})();",
+                null
+        );
     }
 
     private static String getTsetmcWithFailover(Context context, String suffix) {
@@ -833,6 +961,13 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         activityResumed = true;
+        if (webView != null) {
+            try {
+                webView.onResume();
+                webView.resumeTimers();
+            } catch (Exception ignored) {}
+            handler.postDelayed(() -> dispatchRahdataLifecycleEvent("rahdata-native-resume"), 120);
+        }
 
         // Keep the optional home-screen Ultra Compact widget in sync with
         // the same Signal Matrix selection used by the dashboard.
@@ -842,6 +977,12 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         activityResumed = false;
+        // Ask the dashboard and every already-open chart iframe to persist
+        // viewport/settings before Android backgrounds or tears down WebView.
+        dispatchRahdataLifecycleEvent("rahdata-native-persist");
+        if (webView != null) {
+            try { webView.onPause(); } catch (Exception ignored) {}
+        }
         super.onPause();
     }
 
@@ -981,7 +1122,22 @@ public class MainActivity extends Activity {
                 "AndroidNotifications"
         );
 
-        webView.setWebViewClient(new WebViewClient());
+        webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                if (request != null && request.getUrl() != null) {
+                    WebResourceResponse cached = interceptAndCacheChartLibrary(request.getUrl().toString());
+                    if (cached != null) return cached;
+                }
+                return super.shouldInterceptRequest(view, request);
+            }
+
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, String url) {
+                WebResourceResponse cached = interceptAndCacheChartLibrary(url);
+                return cached != null ? cached : super.shouldInterceptRequest(view, url);
+            }
+        });
         webView.setWebChromeClient(new WebChromeClient() {
             @Override
             public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> filePathCallback,
@@ -1190,9 +1346,15 @@ public class MainActivity extends Activity {
         }
 
         if (webView != null) {
+            // Avoid navigating to about:blank during teardown: that navigation
+            // can cancel pagehide handlers and pending chart-state writes. The
+            // page has already been asked to persist from onPause; destroy it
+            // directly without clearing WebStorage, IndexedDB or the HTTP cache.
+            dispatchRahdataLifecycleEvent("rahdata-native-persist");
             activeWebView = null;
-            webView.stopLoading();
-            webView.loadUrl("about:blank");
+            try { webView.stopLoading(); } catch (Exception ignored) {}
+            try { webView.onPause(); } catch (Exception ignored) {}
+            try { webView.removeAllViews(); } catch (Exception ignored) {}
             webView.destroy();
             webView = null;
         }

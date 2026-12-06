@@ -259,6 +259,17 @@ self.addEventListener(
 
 
 
+        // Lightweight Charts is pinned to an immutable package version. Use
+        // cache-first so a cold browser/PWA restart does not wait for a CDN
+        // round trip before any RAHDATA iframe can draw its cached candles.
+        if (
+            url.origin === "https://unpkg.com"
+            && url.pathname === "/lightweight-charts@5.0.8/dist/lightweight-charts.standalone.production.js"
+        ) {
+            event.respondWith(cacheFirstChartLibrary(request));
+            return;
+        }
+
         /*
 
             External APIs
@@ -315,6 +326,42 @@ self.addEventListener(
 );
 
 
+
+/* =====================================================
+   PINNED CHART LIBRARY: CACHE FIRST + CDN FALLBACK
+===================================================== */
+async function cacheFirstChartLibrary(request) {
+    const cached = await caches.match(request);
+    if (cached) return cached;
+
+    const cache = await caches.open(CACHE_NAME);
+    try {
+        const response = await fetch(request);
+        if (response && (response.ok || response.type === "opaque")) {
+            await cache.put(request, response.clone());
+            return response;
+        }
+    } catch (error) {
+        console.warn("Primary chart CDN unavailable; trying jsDelivr", error);
+    }
+
+    // Use a CORS request for the matching jsDelivr copy. The iframe script and
+    // the root preload both use CORS mode, allowing the browser to reuse the
+    // same cached response after a cold restart.
+    const fallbackUrl = "https://cdn.jsdelivr.net/npm/lightweight-charts@5.0.8/dist/lightweight-charts.standalone.production.js";
+    const fallbackRequest = new Request(fallbackUrl, {
+        method: "GET",
+        mode: "cors",
+        credentials: "omit",
+        cache: "no-cache"
+    });
+    const fallbackResponse = await fetch(fallbackRequest);
+    if (!fallbackResponse || !fallbackResponse.ok) {
+        throw new Error("Pinned Lightweight Charts asset could not be loaded");
+    }
+    await cache.put(request, fallbackResponse.clone());
+    return fallbackResponse;
+}
 
 /* =====================================================
    NETWORK FIRST
