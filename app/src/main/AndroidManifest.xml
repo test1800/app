@@ -38,6 +38,8 @@
         <activity
             android:name=".MainActivity"
             android:screenOrientation="portrait"
+            android:resizeableActivity="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout"
             android:windowSoftInputMode="adjustResize"
             android:launchMode="singleTask"
             android:exported="true">

@@ -3,6 +3,7 @@ package com.financial;
 import android.Manifest;
 import android.app.Activity;
 import android.content.Context;
+import android.content.res.Configuration;
 import android.content.ClipData;
 import android.content.ContentValues;
 import android.content.ContentResolver;
@@ -955,6 +956,23 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) {
         }
         return state.toString();
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        // Keep the existing WebView alive during Android freeform/split-screen
+        // resizing. Its viewport then updates the dashboard's CSS height query,
+        // allowing Ultra Compact mode to appear without reloading RAHDATA.
+        final WebView currentWebView = webView;
+        if (currentWebView != null) {
+            currentWebView.post(() -> {
+                if (webView == currentWebView) {
+                    currentWebView.requestLayout();
+                    currentWebView.requestApplyInsets();
+                }
+            });
+        }
     }
 
     @Override

@@ -22906,6 +22906,20 @@ if (
 #rahdataFrame{border:0;width:100%;height:100%;flex:1;min-height:0;background:#0b0e11}
 .average-chart-progress-label,.average-chart-progress-label:hover{cursor:pointer!important;pointer-events:auto!important;position:relative;z-index:30}
 </style>
+<style id="rahdata-ultra-compact-overlay-bridge">
+/* When the WebView window is reduced to the dashboard's Ultra Compact height,
+   temporarily reveal the existing dashboard Ultra Compact surface instead of
+   leaving the full-screen RAHDATA iframe above it. The iframe stays alive and
+   resumes automatically when the window is expanded again. */
+@media (max-height:199px){
+  #rahdataOverlay,
+  #rahdataOverlay.open{
+    display:none!important;
+    visibility:hidden!important;
+    pointer-events:none!important;
+  }
+}
+</style>
 <div id="rahdataOverlay" aria-hidden="true">
  <iframe id="rahdataFrame" title="RAHDATA" allow="fullscreen"></iframe>
 </div>
