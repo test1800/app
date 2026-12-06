@@ -733,6 +733,13 @@ public final class NativeNotificationChecker {
         return null;
     }
 
+    private static boolean areGlobalNotificationsDisabled(Context context) {
+        try {
+            SharedPreferences settings = context.getSharedPreferences("global_pulse_settings", Context.MODE_PRIVATE);
+            return settings.getInt("notification_mode", settings.getBoolean("night_mode", false) ? 1 : 0) >= 2;
+        } catch (Throwable ignored) { return false; }
+    }
+
     private static void processTsetmcPulseRow(
             Context context,
             SharedPreferences.Editor editor,
@@ -741,6 +748,7 @@ public final class NativeNotificationChecker {
             double price,
             long now
     ) {
+        if (areGlobalNotificationsDisabled(context)) return;
         if (symbol == null || symbol.trim().isEmpty() || !Double.isFinite(current)) return;
         String safeSymbol = symbol.trim();
         String previousKey = "tsetmc_" + safeSymbol + "_previous_percent";
@@ -1684,6 +1692,7 @@ public final class NativeNotificationChecker {
 
     private static void evaluateGlobalPulseCommodity(Context context, String commodityKey, String label,
                                                      double currentPrice, double previousClose) {
+        if (areGlobalNotificationsDisabled(context)) return;
         if (!isPositive(currentPrice) || !isPositive(previousClose)) return;
         double current = ((currentPrice - previousClose) / previousClose) * 100.0;
         if (!Double.isFinite(current)) return;
@@ -1811,8 +1820,10 @@ public final class NativeNotificationChecker {
     private static void checkGlobalTimeSchedule(Context context) {
         try {
             SharedPreferences sp = context.getSharedPreferences("global_pulse_settings", Context.MODE_PRIVATE);
+            int notificationMode = sp.getInt("notification_mode", sp.getBoolean("night_mode", false) ? 1 : 0);
+            if (notificationMode >= 2) return; // All GLOBAL notifications disabled.
             Calendar localNow = Calendar.getInstance();
-            if (sp.getBoolean("night_mode", false)) {
+            if (notificationMode == 1) {
                 int h = localNow.get(Calendar.HOUR_OF_DAY);
                 if (h >= 22 || h < 8) return;
             }
@@ -1901,7 +1912,9 @@ public final class NativeNotificationChecker {
             // The Iran-specific 5-minute and 1-minute alerts must obey the same
             // Global Pulse Night Mode switch as London/New York/Sydney/Economic.
             SharedPreferences globalSettings = context.getSharedPreferences("global_pulse_settings", Context.MODE_PRIVATE);
-            if (globalSettings.getBoolean("night_mode", false)) {
+            int notificationMode = globalSettings.getInt("notification_mode", globalSettings.getBoolean("night_mode", false) ? 1 : 0);
+            if (notificationMode >= 2) return; // All GLOBAL notifications disabled.
+            if (notificationMode == 1) {
                 Calendar localNow = Calendar.getInstance();
                 int h = localNow.get(Calendar.HOUR_OF_DAY);
                 if (h >= 22 || h < 8) return;

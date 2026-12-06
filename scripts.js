@@ -5583,28 +5583,68 @@ async function loadGlobalPulseEconomicEventsInternal(force=false){
 }
 
 const GLOBAL_PULSE_SLEEP_KEY = "globalPulseNightMode-v1";
-function globalPulseSleepEnabled(){
-    try { return localStorage.getItem(GLOBAL_PULSE_SLEEP_KEY) === "1"; } catch(e){ return false; }
+const GLOBAL_PULSE_NOTIFICATION_MODE_KEY = "globalPulseNotificationMode-v2";
+// 0 = normal, 1 = night quiet-hours only, 2 = all GLOBAL notifications off.
+function globalPulseNotificationMode(){
+    // Prefer the persisted three-state value; use the button state as a fallback
+    // when storage is temporarily unavailable (e.g. restricted WebView storage).
+    try {
+        const saved=localStorage.getItem(GLOBAL_PULSE_NOTIFICATION_MODE_KEY);
+        if(saved!==null){
+            const n=Number(saved);
+            if(Number.isInteger(n) && n>=0 && n<=2) return n;
+        }
+        // Migrate the previous boolean Night Mode setting without changing its meaning.
+        return localStorage.getItem(GLOBAL_PULSE_SLEEP_KEY)==="1" ? 1 : 0;
+    } catch(e){
+        const raw=$("globalPulseSleepToggle")?.dataset?.mode;
+        const n=Number(raw);
+        return Number.isInteger(n) && n>=0 && n<=2 ? n : 0;
+    }
 }
+function globalPulseSleepEnabled(){ return globalPulseNotificationMode()===1; }
 function globalPulseIsQuietHours(now=new Date()){
     const h=now.getHours();
     return h>=22 || h<8;
 }
-function globalPulseSetSleep(enabled){
-    try { localStorage.setItem(GLOBAL_PULSE_SLEEP_KEY, enabled ? "1" : "0"); } catch(e){}
-    try { if(window.AndroidNotifications?.setGlobalNightMode) window.AndroidNotifications.setGlobalNightMode(!!enabled); } catch(e){}
+function globalPulseSetSleep(mode){
+    // Backward compatibility for any old internal caller passing true/false.
+    if(typeof mode==="boolean") mode=mode?1:0;
+    mode=Number(mode); if(mode!==1&&mode!==2) mode=0;
+    try {
+        localStorage.setItem(GLOBAL_PULSE_NOTIFICATION_MODE_KEY,String(mode));
+        localStorage.setItem(GLOBAL_PULSE_SLEEP_KEY,mode===1?"1":"0");
+    } catch(e){}
+    try { if(window.AndroidNotifications?.setGlobalNotificationMode) window.AndroidNotifications.setGlobalNotificationMode(mode); } catch(e){}
+    try { if(window.AndroidNotifications?.setGlobalNightMode) window.AndroidNotifications.setGlobalNightMode(mode===1); } catch(e){}
     const btn=$("globalPulseSleepToggle");
-    if(btn){ btn.classList.toggle("active",!!enabled); btn.textContent=enabled?"☽":"☾"; btn.title=enabled?"Night mode ON · 22:00–08:00 notifications muted":"Night mode OFF · Global notifications enabled"; }
+    if(btn){
+        btn.classList.toggle("active",mode!==0);
+        btn.classList.toggle("global-muted",mode===2);
+        btn.textContent=mode===1?"🌙":(mode===2?"🔕":"🔔");
+        btn.dataset.mode=String(mode);
+        btn.setAttribute("aria-label",mode===1?"GLOBAL notifications: night mode":(mode===2?"GLOBAL notifications: all off":"GLOBAL notifications: normal"));
+        btn.title=mode===1?"Night mode · GLOBAL notifications muted 22:00–08:00 · Click for all off":(mode===2?"All GLOBAL notifications OFF · Click to restore normal mode":"GLOBAL notifications ON · Click for night mode");
+    }
 }
 function globalPulseNotificationAllowed(now=new Date()){
-    return !(globalPulseSleepEnabled() && globalPulseIsQuietHours(now));
+    const mode=globalPulseNotificationMode();
+    if(mode===2) return false;
+    return !(mode===1 && globalPulseIsQuietHours(now));
 }
 function initGlobalPulseSleepToggle(){
-    let enabled=false;
-    try { enabled=localStorage.getItem(GLOBAL_PULSE_SLEEP_KEY)==="1"; } catch(e){}
     const btn=$("globalPulseSleepToggle");
-    if(btn) btn.addEventListener("click",()=>globalPulseSetSleep(!globalPulseSleepEnabled()));
-    globalPulseSetSleep(enabled);
+    if(btn){
+        // onclick assignment is idempotent: repeated initialization cannot stack handlers.
+        btn.onclick=(event)=>{
+            event.preventDefault();
+            event.stopPropagation();
+            const current=globalPulseNotificationMode();
+            const next=current===0 ? 1 : (current===1 ? 2 : 0);
+            globalPulseSetSleep(next);
+        };
+    }
+    globalPulseSetSleep(globalPulseNotificationMode());
 }
 
 async function globalPulseCheckEconomicNotification(now){

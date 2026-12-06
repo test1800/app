@@ -693,6 +693,14 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void setGlobalNotificationMode(int mode) {
+            int safeMode = (mode == 1 || mode == 2) ? mode : 0;
+            context.getSharedPreferences("global_pulse_settings", Context.MODE_PRIVATE)
+                    .edit().putInt("notification_mode", safeMode)
+                    .putBoolean("night_mode", safeMode == 1).apply();
+        }
+
+        @JavascriptInterface
         public void setGlobalEconomicState(String country, String title, long timestamp) {
             context.getSharedPreferences("global_pulse_settings", Context.MODE_PRIVATE)
                     .edit().putString("economic_country", country == null ? "" : country)
