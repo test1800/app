@@ -1589,9 +1589,15 @@ async function sendDashboardNotification(
     soundType = "USD",
     crossingDirection = null
 ) {
+    // Enforce the GLOBAL mute centrally as well as in individual pollers,
+    // covering every GLOBAL_PULSE/GLOBAL_TIME producer in the WebView.
+    const notificationType=String(soundType).toUpperCase();
+    if ((notificationType==="GLOBAL_PULSE" || notificationType==="GLOBAL_TIME")
+            && typeof globalPulseNotificationAllowed==="function"
+            && !globalPulseNotificationAllowed()) return false;
     // Crossover alerts are independent events. They must not be suppressed
     // because another dashboard section notified at the same moment.
-    if (String(soundType).toUpperCase() !== "CROSSOVER") {
+    if (notificationType !== "CROSSOVER") {
         if (!(await acquireDashboardNotificationBurstSlot())) return false;
     }
     if (
@@ -5188,6 +5194,13 @@ async function globalPulseCheckNotification(commodity, percent, currentPrice=nul
     const current=Number(percent);
     if(!Number.isFinite(current))return;
     const state=globalPulseAlertState[commodity] || (globalPulseAlertState[commodity]={previousPercent:null,alertTimes:{}});
+    // The GLOBAL 🔕 switch must cover commodity alerts too. Keep the baseline
+    // current while muted so re-enabling notifications cannot emit stale alerts.
+    if(!globalPulseNotificationAllowed()){
+        state.previousPercent=current;
+        globalPulseSaveAlertState();
+        return;
+    }
     if(!Number.isFinite(state.previousPercent)){
         state.previousPercent=current;
         globalPulseSaveAlertState();
@@ -5199,10 +5212,13 @@ async function globalPulseCheckNotification(commodity, percent, currentPrice=nul
         (old<level && current>=level) || (old>level && current<=level)
     );
     state.previousPercent=current;
-    for(const level of crossed){
-        const key=String(level),now=Date.now(),last=Number(state.alertTimes[key]||0);
-        if(now-last<GLOBAL_PULSE_ALERT_COOLDOWN)continue;
-        state.alertTimes[key]=now;
+    const now=Date.now();
+    const eligible=crossed.filter(level=>now-Number(state.alertTimes[String(level)]||0)>=GLOBAL_PULSE_ALERT_COOLDOWN);
+    // A single market update may jump across several levels (+1, +2, +4...).
+    // Record all crossed levels but publish only the furthest one once.
+    for(const level of crossed) state.alertTimes[String(level)]=now;
+    if(eligible.length){
+        const level=eligible.reduce((best,value)=>Math.abs(value)>Math.abs(best)?value:best,eligible[0]);
         const up=level>0;
         const arrow=up?"↑":"↓";
         const color=up?"🟢":"🔴";
@@ -6454,15 +6470,21 @@ async function globalPulseCheckTsetmcNotification(row){
     const current=Number(row?.lastPricePercent);
     if(!symbol||!Number.isFinite(current)||!globalPulseTsetmcIsLiveWindow())return;
     const state=globalPulseTsetmcAlertState[symbol] || (globalPulseTsetmcAlertState[symbol]={previousPercent:null,alertTimes:{}});
+    if(!globalPulseNotificationAllowed()){
+        state.previousPercent=current;
+        saveGlobalPulseTsetmcAlertState();
+        return;
+    }
     if(!Number.isFinite(state.previousPercent)){state.previousPercent=current;return;}
     const old=Number(state.previousPercent);
     if(old===current)return;
     const crossed=GLOBAL_PULSE_ALERT_LEVELS.filter(level => (old<level&&current>=level)||(old>level&&current<=level));
     state.previousPercent=current;
-    for(const level of crossed){
-        const key=String(level),now=Date.now(),last=Number(state.alertTimes?.[key]||0);
-        if(now-last<GLOBAL_PULSE_ALERT_COOLDOWN)continue;
-        state.alertTimes[key]=now;
+    const now=Date.now();
+    const eligible=crossed.filter(level=>now-Number(state.alertTimes?.[String(level)]||0)>=GLOBAL_PULSE_ALERT_COOLDOWN);
+    for(const level of crossed) state.alertTimes[String(level)]=now;
+    if(eligible.length){
+        const level=eligible.reduce((best,value)=>Math.abs(value)>Math.abs(best)?value:best,eligible[0]);
         const up=current>old, arrow=up?"↑":"↓", color=up?"🟢":"🔴";
         const pctText=`${level>0?"+":""}${level}%`;
         const price=Number(row?.lastPrice);

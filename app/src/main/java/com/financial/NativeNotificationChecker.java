@@ -748,32 +748,41 @@ public final class NativeNotificationChecker {
             double price,
             long now
     ) {
-        if (areGlobalNotificationsDisabled(context)) return;
         if (symbol == null || symbol.trim().isEmpty() || !Double.isFinite(current)) return;
         String safeSymbol = symbol.trim();
         String previousKey = "tsetmc_" + safeSymbol + "_previous_percent";
         String alertPrefix = "tsetmc_" + safeSymbol + "_alert_";
-        if (!context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).contains(previousKey)) {
+        SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        if (areGlobalNotificationsDisabled(context)) {
             editor.putString(previousKey, Double.toString(current));
             return;
         }
-        double previous = numberOr(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(previousKey, ""), Double.NaN);
+        if (!prefs.contains(previousKey)) {
+            editor.putString(previousKey, Double.toString(current));
+            return;
+        }
+        double previous = numberOr(prefs.getString(previousKey, ""), Double.NaN);
         if (!Double.isFinite(previous) || previous == current) {
             editor.putString(previousKey, Double.toString(current));
             return;
         }
+        int selectedLevel = 0;
         for (int level : GLOBAL_PULSE_ALERT_LEVELS) {
             boolean crossed = (previous < level && current >= level) || (previous > level && current <= level);
             if (!crossed) continue;
             String key = alertPrefix + level;
-            long lastAlert = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong(key, 0L);
-            if (now - lastAlert < NOTIFICATION_COOLDOWN_MS) continue;
-            String pctText = (level > 0 ? "+" : "") + level + "%";
-            String title = (level > 0 ? "🟢 ↑ " : "🔴 ↓ ") + "GLOBAL PULSE";
+            long lastAlert = prefs.getLong(key, 0L);
+            if (now - lastAlert >= NOTIFICATION_COOLDOWN_MS
+                    && Math.abs(level) > Math.abs(selectedLevel)) selectedLevel = level;
+            // Mark every crossed level so one large jump cannot replay a burst later.
+            editor.putLong(key, now);
+        }
+        if (selectedLevel != 0) {
+            String pctText = (selectedLevel > 0 ? "+" : "") + selectedLevel + "%";
+            String title = (selectedLevel > 0 ? "🟢 ↑ " : "🔴 ↓ ") + "GLOBAL PULSE";
             String message = "GLOBAL PULSE • " + safeSymbol + " • " + pctText
                     + (isPositive(price) ? " • Price " + formatNotificationPrice(price) : "");
             NotificationHelper.show(context, "GLOBAL_PULSE", title, message, false);
-            editor.putLong(key, now);
         }
         editor.putString(previousKey, Double.toString(current));
     }
@@ -1692,13 +1701,16 @@ public final class NativeNotificationChecker {
 
     private static void evaluateGlobalPulseCommodity(Context context, String commodityKey, String label,
                                                      double currentPrice, double previousClose) {
-        if (areGlobalNotificationsDisabled(context)) return;
         if (!isPositive(currentPrice) || !isPositive(previousClose)) return;
         double current = ((currentPrice - previousClose) / previousClose) * 100.0;
         if (!Double.isFinite(current)) return;
 
         SharedPreferences sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         final String previousKey = "global_pulse_" + commodityKey + "_previous_percent";
+        if (areGlobalNotificationsDisabled(context)) {
+            sp.edit().putString(previousKey, Double.toString(current)).apply();
+            return;
+        }
         final String alertPrefix = "global_pulse_" + commodityKey + "_alert_";
         if (!sp.contains(previousKey)) {
             sp.edit().putString(previousKey, Double.toString(current)).apply();
@@ -1712,20 +1724,24 @@ public final class NativeNotificationChecker {
 
         SharedPreferences.Editor editor = sp.edit();
         long now = System.currentTimeMillis();
+        int selectedLevel = 0;
         for (int level : GLOBAL_PULSE_ALERT_LEVELS) {
             boolean crossed = (previous < level && current >= level)
                     || (previous > level && current <= level);
             if (!crossed) continue;
             String key = alertPrefix + level;
             long lastAlert = sp.getLong(key, 0L);
-            if (now - lastAlert < NOTIFICATION_COOLDOWN_MS) continue;
-
-            String pctText = (level > 0 ? "+" : "") + level + "%";
-            String title = (level > 0 ? "🟢 ↑ " : "🔴 ↓ ") + "GLOBAL PULSE";
+            if (now - lastAlert >= NOTIFICATION_COOLDOWN_MS
+                    && Math.abs(level) > Math.abs(selectedLevel)) selectedLevel = level;
+            // Consume all levels crossed by this one price update, but notify once.
+            editor.putLong(key, now);
+        }
+        if (selectedLevel != 0) {
+            String pctText = (selectedLevel > 0 ? "+" : "") + selectedLevel + "%";
+            String title = (selectedLevel > 0 ? "🟢 ↑ " : "🔴 ↓ ") + "GLOBAL PULSE";
             String message = "GLOBAL PULSE • " + label + " • " + pctText
                     + " • Price " + formatNotificationPrice(currentPrice);
             NotificationHelper.show(context, "GLOBAL_PULSE", title, message, false);
-            editor.putLong(key, now);
         }
         editor.putString(previousKey, Double.toString(current)).apply();
     }

@@ -236,6 +236,7 @@ public final class NotificationHelper {
     ) {
         createChannels(context);
 
+        if (isGlobalNotificationMuted(context, type)) return;
         if (!canPostNotifications(context)) return;
 
         if (!ongoing && isDuplicate(context, type, title, message)) {
@@ -341,6 +342,26 @@ public final class NotificationHelper {
         if (!ongoing) {
             vibrateAsNotification(context);
         }
+    }
+
+    private static boolean isGlobalNotificationMuted(Context context, String type) {
+        if (!"GLOBAL_PULSE".equalsIgnoreCase(type)
+                && !"GLOBAL_TIME".equalsIgnoreCase(type)) return false;
+        try {
+            android.content.SharedPreferences settings =
+                    context.getSharedPreferences("global_pulse_settings", Context.MODE_PRIVATE);
+            int mode = settings.getInt("notification_mode",
+                    settings.getBoolean("night_mode", false) ? 1 : 0);
+            if (mode >= 2) return true;
+            if (mode == 1) {
+                int hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY);
+                return hour >= 22 || hour < 8;
+            }
+        } catch (Throwable ignored) {
+            // Fail closed only when the explicit all-off setting is readable;
+            // notification delivery should not crash if preferences are unavailable.
+        }
+        return false;
     }
 
     private static boolean isBurstBlocked(Context context) {
