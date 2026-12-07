@@ -9118,10 +9118,24 @@ async function sendDashboardNotification(
 ) {
     title = rahForceLatinDigits(title);
     message = rahForceLatinDigits(message);
+    // All notifications owned by the GLOBAL section must obey its master
+    // three-state switch (normal / night quiet-hours / all off). Keep this
+    // check in the shared delivery function so commodity, TSETMC, session,
+    // Iran-market and economic alerts cannot accidentally bypass the toggle.
+    const notificationType = String(soundType || "").toUpperCase();
+    const isGlobalNotification = notificationType === "GLOBAL_PULSE" || notificationType === "GLOBAL_TIME";
+    if (isGlobalNotification && typeof globalPulseNotificationAllowed === "function" && !globalPulseNotificationAllowed()) {
+        return false;
+    }
     // Crossover alerts are independent events. They must not be suppressed
     // because another dashboard section notified at the same moment.
-    if (String(soundType).toUpperCase() !== "CROSSOVER") {
+    if (notificationType !== "CROSSOVER") {
         if (!(await acquireDashboardNotificationBurstSlot())) return false;
+    }
+    // The user may switch GLOBAL notifications off while the burst-slot
+    // request is pending, so re-check immediately before delivering anything.
+    if (isGlobalNotification && typeof globalPulseNotificationAllowed === "function" && !globalPulseNotificationAllowed()) {
+        return false;
     }
     if (
         window.AndroidNotifications &&
@@ -24825,7 +24839,7 @@ async function rahLiveCommodity(item,generation){
 <!-- Global Crypto Signal chat belongs to the main page, not the embedded Rahdata iframe. -->
 <div id="cscChatOverlay" aria-hidden="true">
  <section id="cscChatPanel" role="dialog" aria-label="SHADI Chat" tabindex="-1">
-  <header id="cscChatHead"><div class="csc-title">SHADI Chat</div><div id="cscChatPresence">Connecting…</div><button id="cscChatClose" type="button" aria-label="Close chat">×</button></header>
+  <header id="cscChatHead"><div class="csc-title">SHADI Chat</div><button id="cscChatRefresh" type="button" aria-label="Refresh chat" title="Refresh messages">↻</button><div id="cscChatPresence">Connecting…</div><button id="cscChatClose" type="button" aria-label="Close chat">×</button></header>
   <div id="cscChatNotice">پیام‌های این اتاق برای همه کاربران آنلاین وب و اپلیکیشن قابل مشاهده است.</div>
   <div id="cscChatMessages"><div id="cscChatEmpty">در حال اتصال به اتاق گفت‌وگوی عمومی…</div></div>
   <div id="cscChatComposer"><input id="cscChatName" maxlength="24" autocomplete="nickname" aria-label="Your display name" placeholder="نام شما"><textarea id="cscChatInput" maxlength="1000" rows="1" placeholder="پیام خود را بنویسید…" aria-label="Message"></textarea><button id="cscChatSend" type="button" aria-label="Send message">➤</button></div>
@@ -24839,7 +24853,7 @@ async function rahLiveCommodity(item,generation){
  // Reliable SHADI Chat client: durable local outbox + ordered batched delivery + server ACK.
  const CHAT_WS_URL='wss://crypto-signal-chat.rxw.workers.dev/ws';
  const overlay=document.getElementById('cscChatOverlay'),openBtn=document.getElementById('cryptoSignalChatOpen');
- const closeBtn=document.getElementById('cscChatClose'),messagesEl=document.getElementById('cscChatMessages');
+ const closeBtn=document.getElementById('cscChatClose'),refreshBtn=document.getElementById('cscChatRefresh'),messagesEl=document.getElementById('cscChatMessages');
  const nameEl=document.getElementById('cscChatName'),inputEl=document.getElementById('cscChatInput'),sendBtn=document.getElementById('cscChatSend');
  const presenceEl=document.getElementById('cscChatPresence'),statusEl=document.getElementById('cscChatStatus'),dot=openBtn?.querySelector('.csc-chat-dot'),unreadBadge=document.getElementById('cscUnreadBadge');
  if(!overlay||!openBtn)return;
@@ -24881,17 +24895,18 @@ async function rahLiveCommodity(item,generation){
   const nick=(nameEl.value.trim()||'Trader').slice(0,24);safeStore.set('csc_chat_name',nick);
   let ws;try{ws=new WebSocket(CHAT_WS_URL+'?name='+encodeURIComponent(nick)+'&client='+encodeURIComponent(clientId));}catch(_){scheduleReconnect();return;}socket=ws;connectionReady=false;
   ws.onopen=()=>{if(socket!==ws)return;retryDelay=1200;setStatus('اتصال برقرار شد؛ در حال همگام‌سازی پیام‌ها…',true);};
-  ws.onmessage=e=>{if(socket!==ws)return;let d;try{d=JSON.parse(e.data)}catch(_){return;}if(d.type==='init'){messagesEl.innerHTML='';seen.clear();unreadCount=0;suppressChatNotifications=true;(d.messages||[]).forEach(renderMessage);suppressChatNotifications=false;outbox.forEach(renderPendingMessage);showUnread();updatePresence(d.online);if(!messagesEl.children.length)messagesEl.innerHTML='<div id="cscChatEmpty">هنوز پیامی ارسال نشده است. اولین پیام را شما بنویسید.</div>';connectionReady=true;pumpOutbox();}
+  ws.onmessage=e=>{if(socket!==ws)return;let d;try{d=JSON.parse(e.data)}catch(_){return;}if(d.type==='init'){if(refreshBtn)refreshBtn.classList.remove('is-refreshing');messagesEl.innerHTML='';seen.clear();unreadCount=0;suppressChatNotifications=true;(d.messages||[]).forEach(renderMessage);suppressChatNotifications=false;outbox.forEach(renderPendingMessage);showUnread();updatePresence(d.online);if(!messagesEl.children.length)messagesEl.innerHTML='<div id="cscChatEmpty">هنوز پیامی ارسال نشده است. اولین پیام را شما بنویسید.</div>';connectionReady=true;updateQueueStatus();pumpOutbox();}
    else if(d.type==='ack')handleAck(d.messages);
    else if(d.type==='messageError')handleMessageError(d);
    else if(d.type==='message'){const m=d.message;if(m&&m.clientId===clientId&&m.clientMessageId){const id=String(m.clientMessageId);const wasPending=outbox.some(x=>x.clientMessageId===id);if(wasPending){outbox=outbox.filter(x=>x.clientMessageId!==id);persistOutbox();removePendingMessage(id);settleBatchIfDone();}}renderMessage(m);}else if(d.type==='deleted'||d.type==='messageDeleted'){hideMessage(d.id||d.messageId);setStatus('پیام برای همه کاربران حذف شد.',connected);}else if(d.type==='deleteError'||d.type==='error'){setStatus(String(d.message||'درخواست حذف توسط سرور پذیرفته نشد.'),connected);}else if(d.type==='presence')updatePresence(d.online);else if(d.type==='notice')setStatus(String(d.message||'پیام‌رسان اطلاعیه‌ای ارسال کرد.'),connected);};
-  ws.onerror=()=>{if(socket===ws)setStatus('خطا در اتصال پیام‌رسان؛ پیام‌ها در صف محفوظ‌اند.',false);};
-  ws.onclose=()=>{if(socket!==ws)return;socket=null;connectionReady=false;clearAckTimer();inFlightBatch=null;setStatus('ارتباط قطع شد؛ پیام‌های در صف محفوظ‌اند و اتصال مجدد انجام می‌شود…',false);presenceEl.textContent='Reconnecting…';scheduleReconnect();};
+  ws.onerror=()=>{if(socket===ws){if(refreshBtn)refreshBtn.classList.remove('is-refreshing');setStatus('خطا در اتصال پیام‌رسان؛ پیام‌ها در صف محفوظ‌اند.',false);}};
+  ws.onclose=()=>{if(socket!==ws)return;socket=null;connectionReady=false;if(refreshBtn)refreshBtn.classList.remove('is-refreshing');clearAckTimer();inFlightBatch=null;setStatus('ارتباط قطع شد؛ پیام‌های در صف محفوظ‌اند و اتصال مجدد انجام می‌شود…',false);presenceEl.textContent='Reconnecting…';scheduleReconnect();};
  }
  function scheduleReconnect(){if(retryTimer)return;retryTimer=setTimeout(()=>{retryTimer=null;retryDelay=Math.min(30000,Math.round(retryDelay*1.6));connect()},retryDelay);}
  function send(){const text=inputEl.value.trim();if(!text)return;const name=(nameEl.value.trim()||'Trader').slice(0,24);const item={clientMessageId:makeMessageId(),name,text:text.slice(0,1000),createdAt:Date.now()};if(outbox.length>=MAX_OUTBOX){setStatus('صف ارسال پر است؛ پس از ارسال پیام‌های قبلی دوباره تلاش کنید.',connected);return;}outbox.push(item);if(!persistOutbox()){outbox.pop();setStatus('ذخیره امن پیام در دستگاه ممکن نشد؛ متن پاک نشد. فضای ذخیره‌سازی را بررسی کنید.',connected);return;}safeStore.set('csc_chat_name',name);renderPendingMessage(item);inputEl.value='';inputEl.style.height='40px';inputEl.focus();updateQueueStatus();connect();pumpOutbox();}
  function open(){requestChatNotificationPermission();overlay.classList.add('open');overlay.setAttribute('aria-hidden','false');markRead();connect();setTimeout(()=>inputEl.focus(),80);}
  function close(){overlay.classList.remove('open');overlay.setAttribute('aria-hidden','true');openBtn.focus();}
+ function refreshChat(){if(refreshBtn)refreshBtn.classList.add('is-refreshing');setStatus('در حال دریافت دوباره پیام‌های چت…',false);if(retryTimer){clearTimeout(retryTimer);retryTimer=null;}clearAckTimer();inFlightBatch=null;connectionReady=false;const old=socket;socket=null;if(old){try{old.close(4001,'manual chat refresh');}catch(_){}}setTimeout(()=>{connect();},180);}
  // Floating, non-modal chat: clicks outside the panel pass through to the page.
  const panel=document.getElementById('cscChatPanel'),head=document.getElementById('cscChatHead'),resizeHandle=document.getElementById('cscChatResizeHandle');
  const PANEL_GEOMETRY_KEY='shadi_chat_panel_geometry_v1';
@@ -24911,6 +24926,7 @@ async function rahLiveCommodity(item,generation){
  openBtn.addEventListener('click',e=>{e.preventDefault();e.stopPropagation();open()});
  document.addEventListener('click',e=>{const trigger=e.target&&e.target.closest?e.target.closest('#cryptoSignalChatOpen'):null;if(trigger){e.preventDefault();e.stopPropagation();open()}},true);
  closeBtn.addEventListener('click',e=>{e.preventDefault();e.stopPropagation();close()});
+ refreshBtn?.addEventListener('click',e=>{e.preventDefault();e.stopPropagation();refreshChat()});
  sendBtn.addEventListener('click',send);inputEl.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&e.keyCode!==229){e.preventDefault();e.stopPropagation();send();}},true);inputEl.addEventListener('input',()=>{inputEl.style.height='40px';inputEl.style.height=Math.min(90,inputEl.scrollHeight)+'px'});nameEl.addEventListener('change',()=>{safeStore.set('csc_chat_name',nameEl.value.trim().slice(0,24));if(socket){const old=socket;socket=null;connectionReady=false;clearAckTimer();inFlightBatch=null;try{old.close(1000,'nickname changed');}catch(_){}connect();}});document.addEventListener('keydown',e=>{if(e.key==='Escape'&&overlay.classList.contains('open'))close()});
  showUnread();outbox.forEach(renderPendingMessage);if(outbox.length)updateQueueStatus();connect();window.addEventListener('pagehide',()=>{if(retryTimer)clearTimeout(retryTimer);clearAckTimer();if(socket)socket.close(1000,'page closed');});
 })();
@@ -26211,6 +26227,7 @@ async function rahLiveCommodity(item,generation){
 #cscChatHead .csc-title{font-weight:800;font-size:15px;flex:1;min-width:0}
 #cscChatPresence{font-size:11px;color:#9fb0c6;white-space:nowrap}
 #cscChatClose{width:32px;height:32px;border:1px solid #3b4b62;border-radius:9px;background:#202e43;color:#e5edf8;font-size:21px;line-height:1;padding:0}
+#cscChatRefresh{width:32px;min-width:32px;height:32px;border:0;border-radius:9px;background:transparent;color:#8bd5f5;font-size:23px;line-height:1;padding:0;cursor:pointer;display:grid;place-items:center;box-shadow:none}#cscChatRefresh:hover,#cscChatRefresh:focus-visible{background:transparent;color:#fff;border:0;box-shadow:none}#cscChatRefresh.is-refreshing{animation:cscChatRefreshSpin .8s linear infinite;pointer-events:none}@keyframes cscChatRefreshSpin{to{transform:rotate(360deg)}}
 #cscChatNotice{padding:7px 14px;background:#111d2d;color:#9fb0c6;font-size:11px;border-bottom:1px solid #26364b}
 #cscChatMessages{flex:1;min-height:0;overflow:auto;padding:13px;display:flex;flex-direction:column;gap:10px;overscroll-behavior:contain}
 .csc-msg{max-width:86%;align-self:flex-start;display:flex;flex-direction:column;gap:4px}
