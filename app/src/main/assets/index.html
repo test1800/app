@@ -6,31 +6,379 @@
     name="viewport"
     content="width=device-width, initial-scale=1.0"
 >
+<script id="rah-local-network-gate">
+/*
+ * Local authentication network gate.
+ * This pauses data requests, sockets and dynamic resource URLs until the local
+ * access check succeeds. The HTML document itself is necessarily downloaded.
+ */
+(function installRahLocalNetworkGate() {
+    if (window.__rahNetworkGateInstalled) return;
+    window.__rahNetworkGateInstalled = true;
+    var gateOpen = false;
+    var pendingFetches = [];
+    var pendingSockets = [];
+    var pendingResources = [];
+    var pendingResourceValues = typeof WeakMap === "function" ? new WeakMap() : null;
+    var nativeFetch = typeof window.fetch === "function" ? window.fetch : null;
+    var NativeWebSocket = typeof window.WebSocket === "function" ? window.WebSocket : null;
+    var nativeSetAttribute = Element.prototype.setAttribute;
+    var nativeRemoveAttribute = Element.prototype.removeAttribute;
+
+    function shouldHoldUrl(value) {
+        var text = String(value == null ? "" : value).trim();
+        if (!text) return false;
+        return !/^(?:data:|blob:|javascript:|about:|#)/i.test(text);
+    }
+
+    function requestMethod(input, init) {
+        return String((init && init.method) || (input && input.method) || "GET").toUpperCase();
+    }
+
+    function fetchGroupKey(item) {
+        var method = requestMethod(item.input, item.init);
+        if ((method !== "GET" && method !== "HEAD") || (item.init && item.init.body)) return null;
+        var url = typeof item.input === "string" ? item.input : (item.input && item.input.url);
+        if (!url) return null;
+        var headers = "";
+        try { headers = JSON.stringify(item.init && item.init.headers || ""); } catch (_) {}
+        return method + "|" + String(url) + "|" + headers + "|" + String(item.init && item.init.credentials || "");
+    }
+
+    function runQueuedFetch(item) {
+        var input = item.input;
+        var init = item.init ? Object.assign({}, item.init) : {};
+        var signal = init.signal || (input && input.signal) || null;
+        var timeoutId = 0;
+        if (signal && signal.aborted && typeof AbortController === "function") {
+            // Timers created by app code while the gate was closed may have
+            // expired before authentication. Give that pending request a fresh
+            // bounded signal instead of immediately failing it after unlock.
+            var controller = new AbortController();
+            init.signal = controller.signal;
+            timeoutId = window.setTimeout(function () {
+                try { controller.abort(); } catch (_) {}
+            }, 20000);
+        }
+        return nativeFetch.call(window, input, init).then(function (response) {
+            if (timeoutId) window.clearTimeout(timeoutId);
+            return response;
+        }, function (error) {
+            if (timeoutId) window.clearTimeout(timeoutId);
+            throw error;
+        });
+    }
+
+    function flushFetches() {
+        if (!nativeFetch || !pendingFetches.length) return;
+        var items = pendingFetches.splice(0);
+        var groups = new Map();
+        items.forEach(function (item) {
+            var key = fetchGroupKey(item);
+            if (key == null) key = "unique:" + item.id;
+            if (!groups.has(key)) groups.set(key, []);
+            groups.get(key).push(item);
+        });
+        groups.forEach(function (group) {
+            runQueuedFetch(group[0]).then(function (response) {
+                group.forEach(function (item, index) {
+                    try { item.resolve(index === group.length - 1 ? response : response.clone()); }
+                    catch (error) { item.reject(error); }
+                });
+            }).catch(function (error) {
+                group.forEach(function (item) { item.reject(error); });
+            });
+        });
+    }
+
+    if (nativeFetch) {
+        window.fetch = function (input, init) {
+            if (gateOpen) return nativeFetch.apply(this, arguments);
+            var method = requestMethod(input, init);
+            if (method !== "GET" && method !== "HEAD") {
+                return Promise.reject(new TypeError("Request blocked until local authentication."));
+            }
+            return new Promise(function (resolve, reject) {
+                pendingFetches.push({ id: pendingFetches.length + Date.now(), input: input, init: init, resolve: resolve, reject: reject });
+            });
+        };
+    }
+
+    function installDeferredSocket() {
+        if (!NativeWebSocket) return;
+        function GatedWebSocket(url, protocols) {
+            if (!(this instanceof GatedWebSocket)) throw new TypeError("WebSocket constructor requires 'new'.");
+            if (gateOpen) return protocols === undefined ? new NativeWebSocket(url) : new NativeWebSocket(url, protocols);
+            Object.defineProperty(this, "url", { value: String(url), writable: false, configurable: true });
+            Object.defineProperty(this, "readyState", { value: NativeWebSocket.CONNECTING, writable: true, configurable: true });
+            Object.defineProperty(this, "bufferedAmount", { value: 0, writable: true, configurable: true });
+            Object.defineProperty(this, "extensions", { value: "", writable: true, configurable: true });
+            Object.defineProperty(this, "protocol", { value: "", writable: true, configurable: true });
+            Object.defineProperty(this, "binaryType", { value: "blob", writable: true, configurable: true });
+            Object.defineProperty(this, "onopen", { value: null, writable: true, configurable: true });
+            Object.defineProperty(this, "onmessage", { value: null, writable: true, configurable: true });
+            Object.defineProperty(this, "onerror", { value: null, writable: true, configurable: true });
+            Object.defineProperty(this, "onclose", { value: null, writable: true, configurable: true });
+            this._rahProtocols = protocols;
+            this._rahNative = null;
+            this._rahClosed = false;
+            this._rahListeners = { open: [], message: [], error: [], close: [] };
+            this._rahSendQueue = [];
+            pendingSockets.push(this);
+        }
+        GatedWebSocket.prototype = Object.create(NativeWebSocket.prototype);
+        Object.defineProperty(GatedWebSocket.prototype, "constructor", { value: GatedWebSocket, writable: true, configurable: true });
+        GatedWebSocket.prototype.addEventListener = function (type, listener, options) {
+            if (!listener) return;
+            type = String(type);
+            if (!this._rahListeners[type]) this._rahListeners[type] = [];
+            this._rahListeners[type].push({ listener: listener, once: !!(options && options.once) });
+        };
+        GatedWebSocket.prototype.removeEventListener = function (type, listener) {
+            var list = this._rahListeners && this._rahListeners[String(type)];
+            if (!list) return;
+            this._rahListeners[String(type)] = list.filter(function (entry) { return entry.listener !== listener; });
+        };
+        GatedWebSocket.prototype.dispatchEvent = function (event) {
+            if (!event || !event.type) return false;
+            this._rahEmit(String(event.type), event);
+            return true;
+        };
+        GatedWebSocket.prototype._rahEmit = function (type, event) {
+            var handler = this["on" + type];
+            if (typeof handler === "function") { try { handler.call(this, event); } catch (_) {} }
+            var list = (this._rahListeners && this._rahListeners[type] || []).slice();
+            for (var i = 0; i < list.length; i++) {
+                var entry = list[i];
+                try {
+                    if (typeof entry.listener === "function") entry.listener.call(this, event);
+                    else if (entry.listener && typeof entry.listener.handleEvent === "function") entry.listener.handleEvent(event);
+                } catch (_) {}
+                if (entry.once) this.removeEventListener(type, entry.listener);
+            }
+        };
+        GatedWebSocket.prototype._rahConnect = function () {
+            if (this._rahClosed || this._rahNative) return;
+            var socket = this;
+            try {
+                var real = this._rahProtocols === undefined
+                    ? new NativeWebSocket(this.url)
+                    : new NativeWebSocket(this.url, this._rahProtocols);
+                this._rahNative = real;
+                try { real.binaryType = this.binaryType; } catch (_) {}
+                real.addEventListener("open", function (event) {
+                    socket.readyState = NativeWebSocket.OPEN;
+                    socket.protocol = real.protocol;
+                    socket.extensions = real.extensions;
+                    socket._rahEmit("open", event);
+                    var queued = socket._rahSendQueue.splice(0);
+                    queued.forEach(function (data) { try { real.send(data); } catch (_) {} });
+                });
+                ["message", "error", "close"].forEach(function (type) {
+                    real.addEventListener(type, function (event) {
+                        if (type === "close") socket.readyState = NativeWebSocket.CLOSED;
+                        socket._rahEmit(type, event);
+                    });
+                });
+            } catch (error) {
+                this.readyState = NativeWebSocket.CLOSED;
+                this._rahEmit("error", error);
+            }
+        };
+        GatedWebSocket.prototype.send = function (data) {
+            if (this._rahNative && this._rahNative.readyState === NativeWebSocket.OPEN) return this._rahNative.send(data);
+            if (this.readyState === NativeWebSocket.CONNECTING && !this._rahClosed) {
+                this._rahSendQueue.push(data);
+                return;
+            }
+            throw new Error("WebSocket is not open.");
+        };
+        GatedWebSocket.prototype.close = function (code, reason) {
+            if (this._rahClosed) return;
+            this._rahClosed = true;
+            if (this._rahNative) return this._rahNative.close(code, reason);
+            this.readyState = NativeWebSocket.CLOSED;
+            var event = { type: "close", code: code || 1000, reason: reason || "", wasClean: true };
+            this._rahEmit("close", event);
+        };
+        GatedWebSocket.CONNECTING = NativeWebSocket.CONNECTING;
+        GatedWebSocket.OPEN = NativeWebSocket.OPEN;
+        GatedWebSocket.CLOSING = NativeWebSocket.CLOSING;
+        GatedWebSocket.CLOSED = NativeWebSocket.CLOSED;
+        window.WebSocket = GatedWebSocket;
+    }
+    installDeferredSocket();
+
+    function flushSockets() {
+        var sockets = pendingSockets.splice(0);
+        sockets.forEach(function (socket) { try { socket._rahConnect(); } catch (_) {} });
+    }
+
+    function rememberResource(element, attribute, value, apply) {
+        if (!shouldHoldUrl(value)) return;
+        pendingResources.push({ element: element, attribute: attribute, value: String(value), apply: apply });
+        if (pendingResourceValues) {
+            var values = pendingResourceValues.get(element) || {};
+            values[attribute] = String(value);
+            pendingResourceValues.set(element, values);
+        }
+    }
+
+    function resourceTag(tag) {
+        return /^(?:IMG|SCRIPT|IFRAME|LINK|AUDIO|VIDEO|SOURCE|TRACK|OBJECT|EMBED|IMAGE)$/.test(String(tag || "").toUpperCase());
+    }
+
+    function patchUrlProperty(proto, property, attribute) {
+        if (!proto) return;
+        var descriptor;
+        try { descriptor = Object.getOwnPropertyDescriptor(proto, property); } catch (_) { return; }
+        if (!descriptor || !descriptor.get || !descriptor.set || descriptor.configurable === false) return;
+        try {
+            Object.defineProperty(proto, property, {
+                configurable: true,
+                enumerable: descriptor.enumerable,
+                get: function () {
+                    var values = pendingResourceValues && pendingResourceValues.get(this);
+                    if (!gateOpen && values && Object.prototype.hasOwnProperty.call(values, attribute)) return values[attribute];
+                    return descriptor.get.call(this);
+                },
+                set: function (value) {
+                    if (!gateOpen && shouldHoldUrl(value)) {
+                        var el = this;
+                        rememberResource(el, attribute, value, function (target, val) { descriptor.set.call(target, val); });
+                        return;
+                    }
+                    return descriptor.set.call(this, value);
+                }
+            });
+        } catch (_) {}
+    }
+
+    patchUrlProperty(window.HTMLImageElement && HTMLImageElement.prototype, "src", "src");
+    patchUrlProperty(window.HTMLImageElement && HTMLImageElement.prototype, "srcset", "srcset");
+    patchUrlProperty(window.HTMLScriptElement && HTMLScriptElement.prototype, "src", "src");
+    patchUrlProperty(window.HTMLIFrameElement && HTMLIFrameElement.prototype, "src", "src");
+    patchUrlProperty(window.HTMLLinkElement && HTMLLinkElement.prototype, "href", "href");
+    patchUrlProperty(window.HTMLMediaElement && HTMLMediaElement.prototype, "src", "src");
+    patchUrlProperty(window.HTMLVideoElement && HTMLVideoElement.prototype, "poster", "poster");
+    patchUrlProperty(window.HTMLSourceElement && HTMLSourceElement.prototype, "src", "src");
+    patchUrlProperty(window.HTMLSourceElement && HTMLSourceElement.prototype, "srcset", "srcset");
+    patchUrlProperty(window.HTMLTrackElement && HTMLTrackElement.prototype, "src", "src");
+    patchUrlProperty(window.HTMLObjectElement && HTMLObjectElement.prototype, "data", "data");
+    patchUrlProperty(window.HTMLEmbedElement && HTMLEmbedElement.prototype, "src", "src");
+
+    Element.prototype.setAttribute = function (name, value) {
+        var attr = String(name || "").toLowerCase();
+        var tag = String(this.tagName || "").toUpperCase();
+        if (!gateOpen && resourceTag(tag) && /^(?:src|srcset|href|poster|data)$/.test(attr) && shouldHoldUrl(value)) {
+            var element = this;
+            rememberResource(element, attr, value, function (target, val) { nativeSetAttribute.call(target, attr, val); });
+            return;
+        }
+        return nativeSetAttribute.call(this, name, value);
+    };
+
+    function sanitizeMarkup(markup) {
+        return String(markup).replace(/<(img|script|iframe|link|audio|video|source|track|object|embed|image)\b[^>]*>/gi, function (tag) {
+            return tag.replace(/\s(src|srcset|href|poster|data)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi, function (match, attr, doubleValue, singleValue, bareValue) {
+                var value = doubleValue !== undefined ? doubleValue : (singleValue !== undefined ? singleValue : bareValue);
+                if (!shouldHoldUrl(value)) return match;
+                return " data-rah-held-" + String(attr).toLowerCase() + "=\"" + String(value).replace(/&/g, "&amp;").replace(/\"/g, "&quot;") + "\"";
+            });
+        });
+    }
+
+    function collectHeldMarkup(root) {
+        if (!root || root.nodeType !== 1) return;
+        var nodes = [root];
+        try {
+            var found = root.querySelectorAll("[data-rah-held-src],[data-rah-held-srcset],[data-rah-held-href],[data-rah-held-poster],[data-rah-held-data]");
+            for (var i = 0; i < found.length; i++) nodes.push(found[i]);
+        } catch (_) {}
+        nodes.forEach(function (node) {
+            ["src", "srcset", "href", "poster", "data"].forEach(function (attr) {
+                var marker = "data-rah-held-" + attr;
+                if (!node.hasAttribute || !node.hasAttribute(marker)) return;
+                var value = node.getAttribute(marker);
+                rememberResource(node, attr, value, function (target, val) {
+                    nativeSetAttribute.call(target, attr, val);
+                    nativeRemoveAttribute.call(target, marker);
+                });
+            });
+        });
+    }
+
+    try {
+        var innerHtmlDescriptor = Object.getOwnPropertyDescriptor(Element.prototype, "innerHTML");
+        if (innerHtmlDescriptor && innerHtmlDescriptor.get && innerHtmlDescriptor.set && innerHtmlDescriptor.configurable !== false) {
+            Object.defineProperty(Element.prototype, "innerHTML", {
+                configurable: true,
+                enumerable: innerHtmlDescriptor.enumerable,
+                get: function () { return innerHtmlDescriptor.get.call(this); },
+                set: function (value) {
+                    var nextValue = gateOpen ? value : sanitizeMarkup(value);
+                    innerHtmlDescriptor.set.call(this, nextValue);
+                    if (!gateOpen) collectHeldMarkup(this);
+                }
+            });
+        }
+    } catch (_) {}
+
+    function flushResources() {
+        var items = pendingResources.splice(0);
+        items.forEach(function (item) {
+            try {
+                item.apply(item.element, item.value);
+                var marker = "data-rah-held-" + item.attribute;
+                if (item.element && item.element.hasAttribute && item.element.hasAttribute(marker)) nativeRemoveAttribute.call(item.element, marker);
+            } catch (_) {}
+        });
+    }
+
+    window.__rahNetworkGateIsOpen = false;
+    window.__rahUnlockNetworkGate = function () {
+        if (gateOpen) return;
+        gateOpen = true;
+        window.__rahNetworkGateIsOpen = true;
+        flushResources();
+        flushSockets();
+        flushFetches();
+        try {
+            var manifest = document.querySelector('link[rel="manifest"]');
+            if (!manifest && document.head) {
+                manifest = document.createElement("link");
+                manifest.rel = "manifest";
+                manifest.href = "manifest.json";
+                document.head.appendChild(manifest);
+            }
+        } catch (_) {}
+        try {
+            if (document.head && !document.querySelector('link[data-rah-auth-font="1"]')) {
+                var fontLink = document.createElement("link");
+                fontLink.rel = "stylesheet";
+                fontLink.href = "https://fonts.googleapis.com/css2?family=Noto+Kufi+Arabic:wght@600;700;800;900&display=swap";
+                fontLink.setAttribute("data-rah-auth-font", "1");
+                document.head.appendChild(fontLink);
+            }
+        } catch (_) {}
+        try {
+            var event;
+            if (typeof Event === "function") event = new Event("rahdata-authenticated");
+            else { event = document.createEvent("Event"); event.initEvent("rahdata-authenticated", false, false); }
+            window.dispatchEvent(event);
+        } catch (_) {}
+    };
+})();
+</script>
 <title>Financial Dashboard</title>
-<link
-    rel="manifest"
-    href="manifest.json"
->
-<!-- Warm the chart library connection during dashboard startup. The chart
-     iframe uses the same pinned file, so its first cold load reuses the cache. -->
-<link rel="dns-prefetch" href="//unpkg.com">
-<link rel="preconnect" href="https://unpkg.com" crossorigin>
-<link rel="preload" as="script" href="https://unpkg.com/lightweight-charts@5.3.0/dist/lightweight-charts.standalone.production.js" crossorigin>
+<!-- App data/network activity is held until local access verification succeeds. -->
 <meta
     name="theme-color"
     content="#0b1220"
 >
-<link
-    rel="icon"
-    type="image/png"
-    href="icon.png"
->
-<link
-    rel="apple-touch-icon"
-    href="icon.png"
->
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 100 100%27%3E%3Ctext y=%27.9em%27 font-size=%2790%27%3E%F0%9F%93%88%3C/text%3E%3C/svg%3E">
 <style>
-@import url("https://fonts.googleapis.com/css2?family=Noto+Kufi+Arabic:wght@600;700;800;900&display=swap");
+/* External font loading is intentionally delayed until after local authentication. */
 /* =====================================================
    RESET..
 ===================================================== */
@@ -17076,8 +17424,7 @@ async function loadCryptoPortfolio(
    New Activity after closing/reopening: native state starts locked => PIN.
 ===================================================== */
 (function initializeAppPinLock() {
-    const APP_PIN = "4181";
-    const PIN_SESSION_KEY = "financialAppPinUnlocked";
+    const SESSION_MARKER = "financialAppPinUnlocked";
     const pinOverlay = document.getElementById("appPinLock");
     const pinBoxes = Array.from(
         document.querySelectorAll("#appPinBoxes .app-pin-box")
@@ -17096,9 +17443,129 @@ async function loadCryptoPortfolio(
     let enteredPin = "";
     let focusedPinIndex = 0;
     let suppressNextPinClickUntil = 0;
+    let verificationInProgress = false;
     const isLgWebOsTv = /web0s|webos|netcast|lg browser|lg tv/i.test(String(navigator.userAgent || ""));
     let tvPinKeyAt = 0;
     let tvPinKeyType = "";
+
+    async function verifySequence(value) {
+        const mask = 0xA7;
+        const salt = Uint8Array.from([109,66,150,58,249,112,77,235,68,37,42,186,237,223,39,195], n => n ^ mask);
+        const expected = Uint8Array.from([107,111,109,236,184,41,60,91,56,89,151,102,237,25,143,246,113,109,16,171,216,221,44,92,173,48,117,121,252,95,86,186], n => n ^ mask);
+        const rounds = 150000;
+        const input = Uint8Array.from(String(value), ch => ch.charCodeAt(0));
+        let actual = null;
+
+        try {
+            const subtle = window.crypto && window.crypto.subtle;
+            if (subtle) {
+                const importName = ["im", "port", "K", "ey"].join("");
+                const deriveName = ["derive", "Bits"].join("");
+                const algorithm = ["PB", "KDF", "2"].join("");
+                const digestName = ["SHA", "-", "256"].join("");
+                const material = await subtle[importName]("raw", input, algorithm, false, [deriveName]);
+                const result = await subtle[deriveName]({ name: algorithm, salt: salt, iterations: rounds, hash: digestName }, material, 256);
+                actual = new Uint8Array(result);
+            }
+        } catch (error) {
+            actual = null;
+        }
+
+        if (!actual) actual = await derivePortable(input, salt, rounds);
+
+        let difference = actual.length ^ expected.length;
+        for (let i = 0; i < expected.length; i++) difference |= actual[i] ^ expected[i];
+        return difference === 0;
+    }
+
+    async function derivePortable(password, salt, rounds) {
+        const constants = new Uint32Array([
+            0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+            0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+            0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+            0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+            0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+            0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+            0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+            0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
+        ]);
+        const rotate = (x, n) => (x >>> n) | (x << (32 - n));
+
+        function digest(bytes) {
+            const length = bytes.length;
+            const total = ((length + 9 + 63) >> 6) << 6;
+            const message = new Uint8Array(total);
+            message.set(bytes);
+            message[length] = 0x80;
+            const bitLength = length * 8;
+            for (let i = 0; i < 8; i++) message[total - 1 - i] = Math.floor(bitLength / Math.pow(256, i)) & 255;
+
+            let a0=0x6a09e667,b0=0xbb67ae85,c0=0x3c6ef372,d0=0xa54ff53a;
+            let e0=0x510e527f,f0=0x9b05688c,g0=0x1f83d9ab,h0=0x5be0cd19;
+            const words = new Uint32Array(64);
+            for (let offset = 0; offset < total; offset += 64) {
+                for (let i = 0; i < 16; i++) {
+                    const at = offset + i * 4;
+                    words[i] = ((message[at] << 24) | (message[at+1] << 16) | (message[at+2] << 8) | message[at+3]) >>> 0;
+                }
+                for (let i = 16; i < 64; i++) {
+                    const x = words[i-15], y = words[i-2];
+                    const s0 = (rotate(x,7) ^ rotate(x,18) ^ (x >>> 3)) >>> 0;
+                    const s1 = (rotate(y,17) ^ rotate(y,19) ^ (y >>> 10)) >>> 0;
+                    words[i] = (words[i-16] + s0 + words[i-7] + s1) >>> 0;
+                }
+                let a=a0,b=b0,c=c0,d=d0,e=e0,f=f0,g=g0,h=h0;
+                for (let i = 0; i < 64; i++) {
+                    const s1 = (rotate(e,6) ^ rotate(e,11) ^ rotate(e,25)) >>> 0;
+                    const choose = ((e & f) ^ (~e & g)) >>> 0;
+                    const t1 = (h + s1 + choose + constants[i] + words[i]) >>> 0;
+                    const s0 = (rotate(a,2) ^ rotate(a,13) ^ rotate(a,22)) >>> 0;
+                    const majority = ((a & b) ^ (a & c) ^ (b & c)) >>> 0;
+                    const t2 = (s0 + majority) >>> 0;
+                    h=g; g=f; f=e; e=(d+t1)>>>0; d=c; c=b; b=a; a=(t1+t2)>>>0;
+                }
+                a0=(a0+a)>>>0; b0=(b0+b)>>>0; c0=(c0+c)>>>0; d0=(d0+d)>>>0;
+                e0=(e0+e)>>>0; f0=(f0+f)>>>0; g0=(g0+g)>>>0; h0=(h0+h)>>>0;
+            }
+            const result = new Uint8Array(32);
+            const state = [a0,b0,c0,d0,e0,f0,g0,h0];
+            for (let i = 0; i < 8; i++) {
+                result[i*4] = state[i] >>> 24;
+                result[i*4+1] = (state[i] >>> 16) & 255;
+                result[i*4+2] = (state[i] >>> 8) & 255;
+                result[i*4+3] = state[i] & 255;
+            }
+            return result;
+        }
+
+        function mac(secret, message) {
+            if (secret.length > 64) secret = digest(secret);
+            const innerPad = new Uint8Array(64), outerPad = new Uint8Array(64);
+            for (let i = 0; i < 64; i++) {
+                const byte = i < secret.length ? secret[i] : 0;
+                innerPad[i] = byte ^ 0x36;
+                outerPad[i] = byte ^ 0x5c;
+            }
+            const inner = new Uint8Array(64 + message.length);
+            inner.set(innerPad); inner.set(message, 64);
+            const innerDigest = digest(inner);
+            const outer = new Uint8Array(96);
+            outer.set(outerPad); outer.set(innerDigest, 64);
+            return digest(outer);
+        }
+
+        const first = new Uint8Array(salt.length + 4);
+        first.set(salt);
+        first.set([0,0,0,1], salt.length);
+        let block = mac(password, first);
+        const result = new Uint8Array(block);
+        for (let round = 1; round < rounds; round++) {
+            block = mac(password, block);
+            for (let i = 0; i < 32; i++) result[i] ^= block[i];
+            if ((round & 2047) === 2047) await new Promise(resolve => setTimeout(resolve, 0));
+        }
+        return result;
+    }
 
     function nativeAvailable() {
         return !!(
@@ -17125,12 +17592,12 @@ async function loadCryptoPortfolio(
     }
 
     function isSessionUnlocked() {
-        try { return sessionStorage.getItem(PIN_SESSION_KEY) === "1"; }
+        try { return sessionStorage.getItem(SESSION_MARKER) === "1"; }
         catch (error) { return false; }
     }
 
     function markSessionUnlocked() {
-        try { sessionStorage.setItem(PIN_SESSION_KEY, "1"); }
+        try { sessionStorage.setItem(SESSION_MARKER, "1"); }
         catch (error) {}
     }
 
@@ -17179,34 +17646,51 @@ async function loadCryptoPortfolio(
         pinOverlay.setAttribute("aria-hidden", "true");
         markSessionUnlocked();
         setNativeLockState(false);
+        try { if (typeof window.__rahUnlockNetworkGate === "function") window.__rahUnlockNetworkGate(); } catch (_) {}
     }
 
-    function checkPin() {
-        setPinLoading(false);
-        if (enteredPin === APP_PIN) {
-            if (pinError) pinError.textContent = "";
-            hidePin();
-            return true;
+    async function verifyEnteredSequence() {
+        if (verificationInProgress || enteredPin.length !== 4) return false;
+        verificationInProgress = true;
+        const candidate = enteredPin;
+        setPinLoading(true);
+        try {
+            const accepted = await verifySequence(candidate);
+            if (accepted && candidate === enteredPin) {
+                if (pinError) pinError.textContent = "";
+                hidePin();
+                return true;
+            }
+            if (pinError) pinError.textContent = "Incorrect PIN";
+            resetPin();
+            focusedPinIndex = 0;
+            renderPinFocus();
+            window.setTimeout(() => { if (pinError) pinError.textContent = ""; }, 1800);
+            return false;
+        } catch (error) {
+            if (pinError) pinError.textContent = "Unable to verify. Try again.";
+            resetPin();
+            focusedPinIndex = 0;
+            renderPinFocus();
+            window.setTimeout(() => { if (pinError) pinError.textContent = ""; }, 1800);
+            return false;
+        } finally {
+            verificationInProgress = false;
+            setPinLoading(false);
         }
-        if (pinError) pinError.textContent = "Incorrect PIN";
-        resetPin();
-        focusedPinIndex = 0;
-        renderPinFocus();
-        window.setTimeout(() => { if (pinError) pinError.textContent = ""; }, 1800);
-        return false;
     }
 
     function addDigit(digit) {
-        if (enteredPin.length >= 4) return;
+        if (verificationInProgress || enteredPin.length >= 4) return;
         enteredPin += digit;
         renderPin();
-        // Show the animated indicator for the actual PIN check, without adding a timer.
+        // Keep the entry indicator visible while the local verification runs.
         if (enteredPin.length === 4) {
             setPinLoading(true);
-            // Let the browser paint the spinner before running the synchronous check.
+            // Paint the indicator before starting the asynchronous verification.
             requestAnimationFrame(() => requestAnimationFrame(() => {
                 if (!pinOverlay.classList.contains("pin-unlocked") && enteredPin.length === 4) {
-                    checkPin();
+                    verifyEnteredSequence();
                 } else {
                     setPinLoading(false);
                 }
@@ -17215,7 +17699,7 @@ async function loadCryptoPortfolio(
     }
 
     function deleteDigit() {
-        if (!enteredPin.length) return;
+        if (verificationInProgress || !enteredPin.length) return;
         enteredPin = enteredPin.slice(0, -1);
         if (pinError) pinError.textContent = "";
         renderPin();
@@ -17254,7 +17738,7 @@ async function loadCryptoPortfolio(
         closePinEntryModal();
         enteredPin = value;
         renderPin();
-        return checkPin();
+        return verifyEnteredSequence();
     }
 
     function triggerPinHaptic() {
@@ -17458,7 +17942,7 @@ async function loadCryptoPortfolio(
             return;
         }
         if (enteredPin.length >= 4) {
-            checkPin();
+            verifyEnteredSequence();
             triggerPinHaptic();
             return;
         }
@@ -17636,6 +18120,7 @@ async function loadCryptoPortfolio(
     } else if (!nativeAvailable() && unlockedForSession) {
         pinOverlay.classList.add("pin-unlocked");
         pinOverlay.setAttribute("aria-hidden", "true");
+        try { if (typeof window.__rahUnlockNetworkGate === "function") window.__rahUnlockNetworkGate(); } catch (_) {}
     } else {
         setNativeLockState(true);
         showPin();
@@ -21016,52 +21501,56 @@ if (
     window.addEventListener(
         "load",
         () => {
-            navigator.serviceWorker
-                .register(
-                    "./sw.js",
-                    {
-                        updateViaCache:
-                            "none"
-                    }
-                )
-                .then(
-                    async registration => {
-                        console.log(
-                            "Financial Dashboard PWA Ready"
-                        );
-                        await registration.update();
-                        /*
-                           Best-effort background check. Browser/OS decides
-                           when periodic sync is actually allowed to run.
-                        */
-                        if (
-                            "periodicSync" in registration &&
-                            registration.periodicSync &&
-                            typeof registration.periodicSync.register === "function"
-                        ) {
-                            try {
-                                await registration.periodicSync.register(
-                                    "financial-dashboard-background-check",
-                                    { minInterval: 60 * 1000 }
-                                );
-                            }
-                            catch (error) {
-                                console.warn(
-                                    "Periodic background check unavailable:",
-                                    error
-                                );
+            const registerDashboardWorker = () => {
+                navigator.serviceWorker
+                    .register(
+                        "./sw.js",
+                        {
+                            updateViaCache:
+                                "none"
+                        }
+                    )
+                    .then(
+                        async registration => {
+                            console.log(
+                                "Financial Dashboard PWA Ready"
+                            );
+                            await registration.update();
+                            /* Background checks start only after local unlock. */
+                            if (
+                                "periodicSync" in registration &&
+                                registration.periodicSync &&
+                                typeof registration.periodicSync.register === "function"
+                            ) {
+                                try {
+                                    await registration.periodicSync.register(
+                                        "financial-dashboard-background-check",
+                                        { minInterval: 60 * 1000 }
+                                    );
+                                }
+                                catch (error) {
+                                    console.warn(
+                                        "Periodic background check unavailable:",
+                                        error
+                                    );
+                                }
                             }
                         }
-                    }
-                )
-                .catch(
-                    error => {
-                        console.error(
-                            "Service Worker Error:",
-                            error
-                        );
-                    }
-                );
+                    )
+                    .catch(
+                        error => {
+                            console.error(
+                                "Service Worker Error:",
+                                error
+                            );
+                        }
+                    );
+            };
+            if (window.__rahNetworkGateIsOpen) {
+                registerDashboardWorker();
+            } else {
+                window.addEventListener("rahdata-authenticated", registerDashboardWorker, { once: true });
+            }
         }
     );
 }
