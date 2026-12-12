@@ -42,8 +42,9 @@ public final class NativeNotificationChecker {
     private static final String DATA_URL = "https://test1800.github.io/data.json";
     private static final String SIGNAL_URL = "https://coinsignaltable.rxw.workers.dev/";
     private static final String SIGNAL_MATRIX_WORKER_URL = "https://signalmatrix.rxw1.workers.dev/";
+    private static final String SIGNAL_MATRIX_ARVAN_URL = "https://signalmatrix.mimabdibcc-4uywm.arvanedge.ir/";
     private static final String SIGNAL_MATRIX_FALLBACK_URL = "https://ropmwamrcvvuwrvajxdr.supabase.co/functions/v1/clever-handler/";
-    private static volatile int signalMatrixActiveApiIndex = 0; // 0=worker, 1=Supabase
+    private static volatile int signalMatrixActiveApiIndex = 0; // 0=primary, 1=Arvan, 2=Supabase
     private static final String FEAR_GREED_API = "https://api.alternative.me/fng/?limit=1";
     private static final String TSE_TSETMC_WORKER_URL = "https://tsetmc.rxw1.workers.dev/";
     private static final String TSE_TSETMC_FALLBACK_URL = "https://ropmwamrcvvuwrvajxdr.supabase.co/functions/v1/dynamic-service/";
@@ -280,7 +281,7 @@ public final class NativeNotificationChecker {
 
     private static void checkSignals(Context context) {
         try {
-            JSONObject data = new JSONObject(httpGet(SIGNAL_URL));
+            JSONObject data = new JSONObject(httpGetWithFallback(SIGNAL_URL));
             SharedPreferences sp = context.getSharedPreferences(SIGNAL_PREFS, Context.MODE_PRIVATE);
             SharedPreferences.Editor editor = sp.edit();
 
@@ -2661,35 +2662,31 @@ public final class NativeNotificationChecker {
     }
 
     /**
-     * Signal Matrix recovery policy: primary worker, Supabase fallback, then
-     * one final primary retry. Always probing primary first detects recovery
-     * immediately instead of remaining pinned to a stale fallback.
+     * Signal Matrix recovery policy: primary worker, Arvan mirror, existing
+     * Supabase fallback, then one final primary retry. Always probing primary
+     * first detects recovery instead of remaining pinned to a stale fallback.
      */
     private static String httpGetSignalMatrixWithFailover(String query) throws Exception {
-        String[] bases = {SIGNAL_MATRIX_WORKER_URL, SIGNAL_MATRIX_FALLBACK_URL};
-        Exception primaryError;
-        try {
-            String body = validateSignalMatrixPayload(httpGet(bases[0] + query));
-            signalMatrixActiveApiIndex = 0;
-            return body;
-        } catch (Exception error) {
-            primaryError = error;
+        String[] bases = {SIGNAL_MATRIX_WORKER_URL, SIGNAL_MATRIX_ARVAN_URL, SIGNAL_MATRIX_FALLBACK_URL};
+        Exception lastError = null;
+        for (int index = 0; index < bases.length; index++) {
+            try {
+                String body = validateSignalMatrixPayload(httpGet(bases[index] + query));
+                signalMatrixActiveApiIndex = index;
+                return body;
+            } catch (Exception error) {
+                lastError = error;
+            }
         }
-        Exception fallbackError;
-        try {
-            String body = validateSignalMatrixPayload(httpGet(bases[1] + query));
-            signalMatrixActiveApiIndex = 1;
-            return body;
-        } catch (Exception error) {
-            fallbackError = error;
-        }
+        // Retry the primary once after all fallbacks to detect a quick recovery.
         try {
             String body = validateSignalMatrixPayload(httpGet(bases[0] + query));
             signalMatrixActiveApiIndex = 0;
             return body;
         } catch (Exception retryError) {
-            throw new Exception("Signal Matrix APIs unavailable; primary: "
-                    + retryError.getMessage() + "; fallback: " + fallbackError.getMessage(), primaryError);
+            throw new Exception("Signal Matrix APIs unavailable; last error: "
+                    + (lastError == null ? "unknown" : lastError.getMessage())
+                    + "; primary retry: " + retryError.getMessage(), retryError);
         }
     }
 
@@ -2705,10 +2702,29 @@ public final class NativeNotificationChecker {
         return data.toString();
     }
 
+    private static String getArvanMirrorUrl(String target) {
+        if (target == null) return null;
+        String[][] mirrors = new String[][]{
+                {"https://usdd.rxw.workers.dev/", "https://usdd.mimabdibcc-4uywm.arvanedge.ir/"},
+                {"https://yekusd-rateusd.rxw.workers.dev/", "https://yekusd-rateusd.mimabdibcc-4uywm.arvanedge.ir/"},
+                {"https://bahausd.rxw.workers.dev/", "https://bahausd.mimabdibcc-4uywm.arvanedge.ir/"},
+                {"https://coinsignaltable.rxw.workers.dev/", "https://coinsignaltable.mimabdibcc-4uywm.arvanedge.ir/"},
+                {"https://tether.fridnika.workers.dev/", "https://tether.mimabdibcc-4uywm.arvanedge.ir/"},
+                {"https://signalmatrix.rxw1.workers.dev/", "https://signalmatrix.mimabdibcc-4uywm.arvanedge.ir/"},
+                {"https://seke-aux18.phloxcoin.workers.dev/", "https://seke-aux18.mimabdibcc-4uywm.arvanedge.ir/"}
+        };
+        for (String[] pair : mirrors) {
+            if (target.startsWith(pair[0])) return pair[1] + target.substring(pair[0].length());
+        }
+        return null;
+    }
+
     private static String httpGetWithFallback(String target) throws Exception {
         if (target == null || target.isEmpty()) throw new IllegalArgumentException("Empty URL");
         List<String> urls = new ArrayList<>();
         urls.add(target);
+        String arvanMirror = getArvanMirrorUrl(target);
+        if (arvanMirror != null && !arvanMirror.equals(target)) urls.add(arvanMirror);
         if (!target.contains("proxy.cors.dev/")) urls.add("https://proxy.cors.dev/" + target);
         String encoded = Uri.encode(target);
         urls.add("https://api.cors.syrins.tech/?url=" + encoded);

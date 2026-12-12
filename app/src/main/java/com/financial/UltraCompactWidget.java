@@ -54,9 +54,11 @@ public class UltraCompactWidget extends AppWidgetProvider {
 
     private static final String SIGNAL_URL =
             "https://signalmatrix.rxw1.workers.dev/";
+    private static final String SIGNAL_ARVAN_URL =
+            "https://signalmatrix.mimabdibcc-4uywm.arvanedge.ir/";
     private static final String SIGNAL_FALLBACK_URL =
             "https://ropmwamrcvvuwrvajxdr.supabase.co/functions/v1/clever-handler/";
-    private static volatile int signalMatrixActiveApiIndex = 0; // 0=worker, 1=Supabase
+    private static volatile int signalMatrixActiveApiIndex = 0; // 0=primary, 1=Arvan, 2=Supabase
 
     private static final String DATA_URL =
             "https://test1800.github.io/data.json";
@@ -1384,35 +1386,31 @@ public class UltraCompactWidget extends AppWidgetProvider {
     }
 
     /**
-     * Signal Matrix recovery policy: primary worker, Supabase fallback, then
-     * one final primary retry. This keeps the widget aligned with WebView and
-     * quickly returns to the primary source as soon as it recovers.
+     * Signal Matrix recovery policy: primary worker, Arvan mirror, existing
+     * Supabase fallback, then one final primary retry. This keeps the widget
+     * aligned with WebView and returns to the primary as soon as it recovers.
      */
     private static String httpGetSignalMatrixWithFailover(String query) throws Exception {
-        String[] bases = {SIGNAL_URL, SIGNAL_FALLBACK_URL};
-        Exception primaryError;
-        try {
-            String body = validateSignalMatrixPayload(httpGet(bases[0] + query));
-            signalMatrixActiveApiIndex = 0;
-            return body;
-        } catch (Exception error) {
-            primaryError = error;
+        String[] bases = {SIGNAL_URL, SIGNAL_ARVAN_URL, SIGNAL_FALLBACK_URL};
+        Exception lastError = null;
+        for (int index = 0; index < bases.length; index++) {
+            try {
+                String body = validateSignalMatrixPayload(httpGet(bases[index] + query));
+                signalMatrixActiveApiIndex = index;
+                return body;
+            } catch (Exception error) {
+                lastError = error;
+            }
         }
-        Exception fallbackError;
-        try {
-            String body = validateSignalMatrixPayload(httpGet(bases[1] + query));
-            signalMatrixActiveApiIndex = 1;
-            return body;
-        } catch (Exception error) {
-            fallbackError = error;
-        }
+        // Recheck the primary at the end so automatic recovery is immediate.
         try {
             String body = validateSignalMatrixPayload(httpGet(bases[0] + query));
             signalMatrixActiveApiIndex = 0;
             return body;
         } catch (Exception retryError) {
-            throw new Exception("Signal Matrix APIs unavailable; primary: "
-                    + retryError.getMessage() + "; fallback: " + fallbackError.getMessage(), primaryError);
+            throw new Exception("Signal Matrix APIs unavailable; last error: "
+                    + (lastError == null ? "unknown" : lastError.getMessage())
+                    + "; primary retry: " + retryError.getMessage(), retryError);
         }
     }
 
@@ -1536,9 +1534,28 @@ public class UltraCompactWidget extends AppWidgetProvider {
         return Double.NaN;
     }
 
+    private static String getArvanMirrorUrl(String target) {
+        if (target == null) return null;
+        String[][] mirrors = new String[][]{
+                {"https://usdd.rxw.workers.dev/", "https://usdd.mimabdibcc-4uywm.arvanedge.ir/"},
+                {"https://yekusd-rateusd.rxw.workers.dev/", "https://yekusd-rateusd.mimabdibcc-4uywm.arvanedge.ir/"},
+                {"https://bahausd.rxw.workers.dev/", "https://bahausd.mimabdibcc-4uywm.arvanedge.ir/"},
+                {"https://coinsignaltable.rxw.workers.dev/", "https://coinsignaltable.mimabdibcc-4uywm.arvanedge.ir/"},
+                {"https://tether.fridnika.workers.dev/", "https://tether.mimabdibcc-4uywm.arvanedge.ir/"},
+                {"https://signalmatrix.rxw1.workers.dev/", "https://signalmatrix.mimabdibcc-4uywm.arvanedge.ir/"},
+                {"https://seke-aux18.phloxcoin.workers.dev/", "https://seke-aux18.mimabdibcc-4uywm.arvanedge.ir/"}
+        };
+        for (String[] pair : mirrors) {
+            if (target.startsWith(pair[0])) return pair[1] + target.substring(pair[0].length());
+        }
+        return null;
+    }
+
     private static String httpGetWithFallback(String url) throws Exception {
         List<String> urls = new ArrayList<>();
         urls.add(url);
+        String arvanMirror = getArvanMirrorUrl(url);
+        if (arvanMirror != null && !arvanMirror.equals(url)) urls.add(arvanMirror);
 
         if (!url.contains("proxy.cors.dev/") && !url.contains("api.cors.syrins.tech")) {
             urls.add("https://proxy.cors.dev/" + url);

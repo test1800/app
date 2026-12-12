@@ -9,20 +9,25 @@ const WORKER_URLS = {
     ],
     email:
         "https://email.rxw.workers.dev/",
-    // First top dollar price: USDD + YEKUSD workers.
+    // First top dollar price: USDD is primary; its Arvan mirror and the
+    // existing CORS route are tried before moving to YEKUSD.
     usd: [
         "https://usdd.rxw.workers.dev/",
+        "https://usdd.mimabdibcc-4uywm.arvanedge.ir/",
         "https://proxy.cors.dev/https://usdd.rxw.workers.dev/",
         "https://yekusd-rateusd.rxw.workers.dev/",
+        "https://yekusd-rateusd.mimabdibcc-4uywm.arvanedge.ir/",
         "https://proxy.cors.dev/https://yekusd-rateusd.rxw.workers.dev/"
     ],
-    // Second top dollar price: BahaUSD worker.
+    // Second top dollar price: BahaUSD is primary, followed by its mirrors.
     yekusd: [
         "https://bahausd.rxw.workers.dev/",
+        "https://bahausd.mimabdibcc-4uywm.arvanedge.ir/",
         "https://proxy.cors.dev/https://bahausd.rxw.workers.dev/"
     ],
     signal: [
         "https://coinsignaltable.rxw.workers.dev/",
+        "https://coinsignaltable.mimabdibcc-4uywm.arvanedge.ir/",
         "https://proxy.cors.dev/https://coinsignaltable.rxw.workers.dev/"
     ]
 };
@@ -2028,12 +2033,12 @@ async function fetchValidTopDollarPrice(urls) {
     let lastError = null;
     const queue = Array.isArray(urls) ? urls : [];
     const chainStartedAt = Date.now();
-    const chainBudgetMs = 20000;
+    const chainBudgetMs = Math.min(30000, Math.max(20000, queue.length * 5000));
     for (const url of queue) {
         const remainingMs = chainBudgetMs - (Date.now() - chainStartedAt);
         if (remainingMs <= 0) break;
         try {
-            const response = await fetchWithTimeout(url, { method: "GET", headers: { "Accept": "text/plain, application/json" }, cache: "no-store" }, Math.min(6500, remainingMs));
+            const response = await fetchWithTimeout(url, { method: "GET", headers: { "Accept": "text/plain, application/json" }, cache: "no-store" }, Math.min(5000, remainingMs));
             if (!response.ok) {
                 lastError = new Error(`HTTP ${response.status}`);
                 continue;
@@ -4211,42 +4216,46 @@ function connectExirWebSocket() {
 /* Primary EXIR source: the worker returns a plain numeric USDT/IRT price.
    If the worker is unavailable or returns an invalid value, fall back to the
    existing EXIR WebSocket orderbook. No dashboard calculations or markup change. */
-const EXIR_WORKER_PRICE_URL = "https://tether.fridnika.workers.dev/";
+const EXIR_WORKER_PRICE_URLS = [
+    "https://tether.fridnika.workers.dev/",
+    "https://tether.mimabdibcc-4uywm.arvanedge.ir/"
+];
 
 async function getExirPrice() {
-    // 1) Always retry the worker first on every normal price refresh.
-    // This means recovery is automatic: as soon as the worker responds again,
-    // its averaged/conversion price immediately becomes the displayed EXIR price.
-    try {
-        const response = await fetchWithTimeout(EXIR_WORKER_PRICE_URL, {
-            method: "GET",
-            headers: { "Accept": "text/plain" },
-            cache: "no-store"
-        }, 4500);
+    // Always try the original worker first. Its Arvan mirror is attempted only
+    // when the primary is unreachable, non-2xx, or returns an invalid price.
+    for (const workerUrl of EXIR_WORKER_PRICE_URLS) {
+        try {
+            const response = await fetchWithTimeout(workerUrl, {
+                method: "GET",
+                headers: { "Accept": "text/plain" },
+                cache: "no-store"
+            }, 4500);
 
-        if (!response || !response.ok) {
-            throw new Error("EXIR worker HTTP " + (response?.status ?? "unknown"));
+            if (!response || !response.ok) {
+                throw new Error("EXIR worker HTTP " + (response?.status ?? "unknown"));
+            }
+
+            const rawPrice = (await response.text()).trim();
+            // Worker returns a plain number, for example: 257747.
+            if (!/^\d+(?:\.\d+)?$/.test(rawPrice)) {
+                throw new Error("Invalid EXIR worker response");
+            }
+
+            const workerPrice = Number(rawPrice);
+            if (!Number.isFinite(workerPrice) || workerPrice <= 0) {
+                throw new Error("Invalid EXIR worker price");
+            }
+
+            exirPublishLivePrice(workerPrice);
+            return workerPrice;
+        } catch (workerError) {
+            recordApiDiagnostic({
+                url: workerUrl,
+                outcome: "exir-worker-fallback",
+                detail: workerError?.message || String(workerError)
+            });
         }
-
-        const rawPrice = (await response.text()).trim();
-        // Worker returns a plain number, for example: 257747.
-        if (!/^\d+(?:\.\d+)?$/.test(rawPrice)) {
-            throw new Error("Invalid EXIR worker response");
-        }
-
-        const workerPrice = Number(rawPrice);
-        if (!Number.isFinite(workerPrice) || workerPrice <= 0) {
-            throw new Error("Invalid EXIR worker price");
-        }
-
-        exirPublishLivePrice(workerPrice);
-        return workerPrice;
-    } catch (workerError) {
-        recordApiDiagnostic({
-            url: EXIR_WORKER_PRICE_URL,
-            outcome: "exir-worker-fallback",
-            detail: workerError?.message || String(workerError)
-        });
     }
 
     // 2) Worker failed: use the original EXIR REST API price.
@@ -8700,12 +8709,13 @@ async function loadCryptoPortfolio(
    RF / KJ SIGNAL MATRIX MONITOR
 ===================================================== */
 const RFKJ_WORKER_URL = "https://signalmatrix.rxw1.workers.dev/";
+const RFKJ_ARVAN_URL = "https://signalmatrix.mimabdibcc-4uywm.arvanedge.ir/";
 const RFKJ_FALLBACK_URL = "https://ropmwamrcvvuwrvajxdr.supabase.co/functions/v1/clever-handler/";
 const RFKJ_REQUEST_TIMEOUT_MS = 5000;
-let rfkjActiveApiIndex = 0; // 0 = primary worker, 1 = Supabase fallback
+let rfkjActiveApiIndex = 0; // 0 = primary, 1 = Arvan mirror, 2 = Supabase fallback
 
 async function rfkjFetchWithFailover(query){
-    const urls = [RFKJ_WORKER_URL, RFKJ_FALLBACK_URL];
+    const urls = [RFKJ_WORKER_URL, RFKJ_ARVAN_URL, RFKJ_FALLBACK_URL];
     const makeUrl = base => base + (base.includes("?") ? "&" : "?") + query;
     const tryFetch = async base => {
         const response = await fetchWithTimeout(makeUrl(base), {
@@ -8722,23 +8732,19 @@ async function rfkjFetchWithFailover(query){
         if(!hasRF || !hasKJ || !hasST) throw new Error("Signal Matrix response is missing RF/KJ/ST values");
         return data;
     };
-    // Probe primary, then fallback exactly once. Repeating the primary in the
-    // same cycle multiplied traffic without improving recovery probability.
-    let primaryError = null;
-    try {
-        const data = await tryFetch(urls[0]);
-        rfkjActiveApiIndex = 0;
-        return data;
-    } catch (error) {
-        primaryError = error;
+    // Always prefer the original Worker; use its Arvan mirror next, then the
+    // previously configured Supabase fallback.
+    const errors = [];
+    for (let index = 0; index < urls.length; index++) {
+        try {
+            const data = await tryFetch(urls[index]);
+            rfkjActiveApiIndex = index;
+            return data;
+        } catch (error) {
+            errors.push(error);
+        }
     }
-    try {
-        const data = await tryFetch(urls[1]);
-        rfkjActiveApiIndex = 1;
-        return data;
-    } catch (fallbackError) {
-        throw new Error(`Signal Matrix APIs unavailable (primary: ${primaryError?.message || "failed"}; fallback: ${fallbackError?.message || "failed"})`);
-    }
+    throw new Error(`Signal Matrix APIs unavailable (${errors.map((error, index) => `${index + 1}: ${error?.message || "failed"}`).join("; ")})`);
 }
 const RFKJ_POLL_MS = 5000;
 const RFKJ_LIVE_CACHE_KEY = "rfkjLiveSignalCache-v1";

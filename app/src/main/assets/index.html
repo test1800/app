@@ -7620,12 +7620,14 @@ h1 {
  // app restarts. Unsupported environments simply continue with normal storage.
  try{if(navigator.storage&&typeof navigator.storage.persist==='function')void navigator.storage.persist().catch(()=>false)}catch{}
  const BASE='https://raw.githubusercontent.com/test1800/test1800.github.io/refs/heads/main/Record/';
+ const ARVAN_BASE='https://test124578.s3-website.ir-central1.arvanstorage.ir/';
  const CORE_FILES=['Record-dollar.json','Record-coin.json','Record-BTC.json','Record-BNB.json','Record-ETH.json','Record-DOGE.json','Record-ADA.json','Record-SOL.json','Record-GRAM.json','Record-AVAX.json','Record-POL.json','Record-TRX.json','Record-gold.json','Record-oil.json','Record-SEKE.json','Record-AUX18.json','Record-TSE.json','Record-buysell.json','Record-DWG.json'];
  const DB='financial-record-bootstrap-v2',STORE='remote';
  const title=()=>document.getElementById('financialDashboardTitle');
  const paint=(p,state='auto')=>{const el=title();if(el){const value=Math.max(0,Math.min(100,Number(p)||0));el.style.setProperty('--financial-record-progress',value+'%');el.classList.toggle('is-loading',state!=='error'&&value>0&&value<100);el.classList.toggle('is-complete',state!=='error'&&value>=100);el.classList.toggle('is-error',state==='error')}};
  window.__setFinancialRecordProgress=(p,state)=>paint(p,state||'auto');
  window.__financialRecordFileUrlForName=(name)=>{const file=String(name||'').split(/[\\/]/).pop();return CORE_FILES.includes(file)?BASE+file:null};
+ window.__financialRecordFileBackupUrlForName=(name)=>{const file=String(name||'').split(/[\\/]/).pop();return CORE_FILES.includes(file)?ARVAN_BASE+file:null};
  window.__financialRecordFileUrlForKey=(key)=>{
   const k=String(key||'').trim();
   if(k==='global:dollar'||k==='dollar')return BASE+'Record-dollar.json';
@@ -7640,6 +7642,7 @@ h1 {
   if(k.startsWith('crypto:'))return BASE+'Record-'+k.slice(7).toUpperCase()+'.json';
   return null;
  };
+ window.__financialRecordFileBackupUrlForKey=(key)=>{const primary=window.__financialRecordFileUrlForKey?.(key);return primary?ARVAN_BASE+primary.slice(BASE.length):null};
  const openDB=()=>new Promise((resolve,reject)=>{const r=indexedDB.open(DB,1);r.onupgradeneeded=()=>{if(!r.result.objectStoreNames.contains(STORE))r.result.createObjectStore(STORE,{keyPath:'id'})};r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)});
  async function readCache(){const db=await openDB();let value=null;try{value=await new Promise((resolve,reject)=>{const tx=db.transaction(STORE,'readonly'),r=tx.objectStore(STORE).get('split-record-files');r.onsuccess=()=>resolve(r.result||null);r.onerror=()=>reject(r.error)})}finally{db.close()}if(value)return value;try{const legacy=await new Promise((resolve,reject)=>{const request=indexedDB.open('financial-record-bootstrap-v1');request.onerror=()=>resolve(null);request.onupgradeneeded=()=>{request.transaction.abort();resolve(null)};request.onsuccess=()=>{const old=request.result;if(!old.objectStoreNames.contains('remote')){old.close();resolve(null);return}const tx=old.transaction('remote','readonly'),get=tx.objectStore('remote').get('remote');get.onsuccess=()=>{const result=get.result||null;old.close();resolve(result)};get.onerror=()=>{old.close();resolve(null)}}});if(legacy?.raw){const legacyRows=recordsFrom(legacy.raw),files={};for(const file of CORE_FILES){const base=file.toLowerCase().replace(/\.json$/,'');let rows=[];if(base==='record-dollar')rows=legacyRows.filter(r=>r&&r.type==='history'&&(String(r.group||'').toUpperCase()==='USD'||['dollar','global:dollar'].includes(String(r.key||''))));else if(base==='record-coin')rows=legacyRows.filter(r=>r&&r.type==='history'&&(String(r.group||'').toUpperCase()==='COIN'||['coin','global:coin'].includes(String(r.key||''))));else if(base==='record-buysell')rows=legacyRows.filter(r=>r&&['trade','trades','trade-deleted'].includes(r.type));else if(base==='record-dwg')rows=legacyRows.filter(r=>r&&r.type==='drawings');else if(base==='record-tse')rows=legacyRows.filter(r=>r&&Array.isArray(r.candles)&&r.symbol&&r.timeframe);else{const symbol=base.replace(/^record-/,'').toUpperCase(),key=symbol==='GOLD'?'global:gold':symbol==='OIL'?'global:oil':symbol==='SEKE'?'global:seke':symbol==='AUX18'?'global:aux18':'crypto:'+symbol;rows=legacyRows.filter(r=>r&&r.type==='history'&&(String(r.key||r.id||'')===key||String(r.symbol||'').toUpperCase()===symbol));}files[file]={raw:JSON.stringify(rows),etag:'',lastModified:'',checkedAt:0,missing:true}}return {...legacy,files,fromLegacyCache:true}}}catch(e){}return null}
  async function writeCache(value){const db=await openDB();try{const tx=db.transaction(STORE,'readwrite');tx.objectStore(STORE).put({id:'split-record-files',...value});await new Promise((resolve,reject)=>{tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error)})}finally{db.close()}}
@@ -7650,15 +7653,31 @@ h1 {
  function syncTradeRecords(text){try{const rows=memoRecords(text),incoming=[],remoteDeleted=[];for(const row of rows){if(row&&row.type==='trade'&&row.id&&row.chartKey&&['buy','sell'].includes(row.tool))incoming.push(row);else if(row&&row.type==='trades'&&row.chartKey){for(const tool of ['buy','sell'])for(const item of Array.isArray(row[tool])?row[tool]:[])if(item&&item.id)incoming.push({...item,chartKey:String(row.chartKey),tool,type:'trade'})}else if(row&&row.type==='trade-deleted'&&row.id&&row.chartKey)remoteDeleted.push(String(row.chartKey)+'|'+String(row.id))}if(!incoming.length&&!remoteDeleted.length)return;const key='rahdata_trade_records_v1',deletedKey='rahdata_trade_records_deleted_v1',existing=JSON.parse(localStorage.getItem(key)||'[]'),localDeleted=new Set();try{for(const k of JSON.parse(localStorage.getItem(deletedKey)||'[]'))if(typeof k==='string')localDeleted.add(k)}catch{}const remoteDeletedSet=new Set(remoteDeleted),map=new Map();for(const r of incoming){const k=String(r.chartKey)+'|'+String(r.id);if(!localDeleted.has(k)&&!remoteDeletedSet.has(k))map.set(k,r)}for(const r of Array.isArray(existing)?existing:[]){const k=String(r.chartKey)+'|'+String(r.id);if(r&&r.id&&r.chartKey&&['buy','sell'].includes(r.tool)&&!localDeleted.has(k))map.set(k,r)}const deleted=new Set([...localDeleted,...remoteDeletedSet]);localStorage.setItem(key,JSON.stringify(Array.from(map.values())));localStorage.setItem(deletedKey,JSON.stringify(Array.from(deleted)))}catch(e){console.warn('Split Record trade sync failed',e)}}
  async function fetchFile(file,old){
   const now=Date.now();if(old?.missing&&now-Number(old.checkedAt||0)<30*1000)return old;
-  const headers={Accept:'application/json, application/x-ndjson'};if(old?.etag)headers['If-None-Match']=old.etag;if(old?.lastModified)headers['If-Modified-Since']=old.lastModified;
-  const controller=typeof AbortController==='function'?new AbortController():null,timer=controller?setTimeout(()=>controller.abort(),20000):null;
-  try{const response=await fetch(BASE+file,{method:'GET',headers,cache:'no-cache',...(controller?{signal:controller.signal}:{})});
-   if(response.status===304&&old?.raw)return {...old,checkedAt:now};
-   if(response.status===404)return {...(old||{}),raw:old?.raw||'[]',etag:old?.etag||'',lastModified:old?.lastModified||'',checkedAt:now,missing:true};
-   if(!response.ok)throw new Error(file+' HTTP '+response.status);
-   const raw=await response.text();recordsFrom(raw);
-   return {raw,etag:response.headers.get('etag')||'',lastModified:response.headers.get('last-modified')||'',checkedAt:now,missing:false};
-  }finally{if(timer)clearTimeout(timer)}
+  const sources=[{id:'github',url:BASE+file},{id:'arvan',url:ARVAN_BASE+file}];
+  const errors=[];let allNotFound=true;
+  for(const source of sources){
+   const headers={Accept:'application/json, application/x-ndjson'};
+   const oldSource=String(old?.source||'github');
+   if(old?.raw&&oldSource===source.id&&old.etag)headers['If-None-Match']=old.etag;
+   if(old?.raw&&oldSource===source.id&&old.lastModified)headers['If-Modified-Since']=old.lastModified;
+   const controller=typeof AbortController==='function'?new AbortController():null;
+   const timer=controller?setTimeout(()=>controller.abort(),20000):null;
+   try{
+    const response=await fetch(source.url,{method:'GET',headers,cache:'no-cache',...(controller?{signal:controller.signal}:{})});
+    if(response.status!==404)allNotFound=false;
+    if(response.status===304){if(old?.raw)return {...old,source:source.id,checkedAt:now,missing:false,refreshFailed:false};throw new Error(file+' returned 304 without cached content');}
+    if(!response.ok)throw new Error('HTTP '+response.status);
+    const raw=await response.text();
+    const rows=recordsFrom(raw);
+    if(!Array.isArray(rows)||rows.some(row=>!row||typeof row!=='object'||Array.isArray(row)))throw new Error('invalid JSON/NDJSON record structure');
+    if(!rows.length&&file!=='Record-buysell.json'&&file!=='Record-DWG.json')throw new Error('empty Record file; trying backup');
+    return {raw,source:source.id,etag:response.headers.get('etag')||'',lastModified:response.headers.get('last-modified')||'',checkedAt:now,missing:false,refreshFailed:false};
+   }catch(error){errors.push(source.id+': '+String(error?.message||error));}
+   finally{if(timer)clearTimeout(timer)}
+  }
+  if(old?.raw)return {...old,checkedAt:now,refreshFailed:true,refreshErrors:errors};
+  if(allNotFound)return {raw:'[]',source:'',etag:'',lastModified:'',checkedAt:now,missing:true,failed:true,refreshErrors:errors};
+  throw new Error(file+' failed from GitHub and Arvan: '+errors.join(' | '));
  }
  function makeSnapshot(files,extra={}){const rows=[];for(const file of CORE_FILES){const text=files?.[file]?.raw||'[]';try{rows.push(...recordsFrom(text))}catch(e){console.warn('Invalid Record file',file,e)}}const raw=rows.map(row=>JSON.stringify(row)).join('\n')+(rows.length?'\n':'');return {raw,files,counts:countMap(raw),historySyncOk:true,cacheWriteOk:true,...extra}}
  async function refreshRemote(cached,{syncAll=false}={}){
@@ -7717,20 +7736,25 @@ const WORKER_URLS = {
     ],
     email:
         "https://email.rxw.workers.dev/",
-    // First top dollar price: USDD + YEKUSD workers.
+    // First top dollar price: USDD is primary; its Arvan mirror and the
+    // existing CORS route are tried before moving to YEKUSD.
     usd: [
         "https://usdd.rxw.workers.dev/",
+        "https://usdd.mimabdibcc-4uywm.arvanedge.ir/",
         "https://proxy.cors.dev/https://usdd.rxw.workers.dev/",
         "https://yekusd-rateusd.rxw.workers.dev/",
+        "https://yekusd-rateusd.mimabdibcc-4uywm.arvanedge.ir/",
         "https://proxy.cors.dev/https://yekusd-rateusd.rxw.workers.dev/"
     ],
-    // Second top dollar price: BahaUSD worker.
+    // Second top dollar price: BahaUSD is primary, followed by its mirrors.
     yekusd: [
         "https://bahausd.rxw.workers.dev/",
+        "https://bahausd.mimabdibcc-4uywm.arvanedge.ir/",
         "https://proxy.cors.dev/https://bahausd.rxw.workers.dev/"
     ],
     signal: [
         "https://coinsignaltable.rxw.workers.dev/",
+        "https://coinsignaltable.mimabdibcc-4uywm.arvanedge.ir/",
         "https://proxy.cors.dev/https://coinsignaltable.rxw.workers.dev/"
     ]
 };
@@ -9913,12 +9937,12 @@ async function fetchValidTopDollarPrice(urls) {
     let lastError = null;
     const queue = Array.isArray(urls) ? urls : [];
     const chainStartedAt = Date.now();
-    const chainBudgetMs = 20000;
+    const chainBudgetMs = Math.min(30000, Math.max(20000, queue.length * 5000));
     for (const url of queue) {
         const remainingMs = chainBudgetMs - (Date.now() - chainStartedAt);
         if (remainingMs <= 0) break;
         try {
-            const response = await fetchWithTimeout(url, { method: "GET", headers: { "Accept": "text/plain, application/json" }, cache: "no-store" }, Math.min(6500, remainingMs));
+            const response = await fetchWithTimeout(url, { method: "GET", headers: { "Accept": "text/plain, application/json" }, cache: "no-store" }, Math.min(5000, remainingMs));
             if (!response.ok) {
                 lastError = new Error(`HTTP ${response.status}`);
                 continue;
@@ -12139,42 +12163,46 @@ function connectExirWebSocket() {
 /* Primary EXIR source: the worker returns a plain numeric USDT/IRT price.
    If the worker is unavailable or returns an invalid value, fall back to the
    existing EXIR WebSocket orderbook. No dashboard calculations or markup change. */
-const EXIR_WORKER_PRICE_URL = "https://tether.fridnika.workers.dev/";
+const EXIR_WORKER_PRICE_URLS = [
+    "https://tether.fridnika.workers.dev/",
+    "https://tether.mimabdibcc-4uywm.arvanedge.ir/"
+];
 
 async function getExirPrice() {
-    // 1) Always retry the worker first on every normal price refresh.
-    // This means recovery is automatic: as soon as the worker responds again,
-    // its averaged/conversion price immediately becomes the displayed EXIR price.
-    try {
-        const response = await fetchWithTimeout(EXIR_WORKER_PRICE_URL, {
-            method: "GET",
-            headers: { "Accept": "text/plain" },
-            cache: "no-store"
-        }, 4500);
+    // Always try the original worker first. Its Arvan mirror is attempted only
+    // when the primary is unreachable, non-2xx, or returns an invalid price.
+    for (const workerUrl of EXIR_WORKER_PRICE_URLS) {
+        try {
+            const response = await fetchWithTimeout(workerUrl, {
+                method: "GET",
+                headers: { "Accept": "text/plain" },
+                cache: "no-store"
+            }, 4500);
 
-        if (!response || !response.ok) {
-            throw new Error("EXIR worker HTTP " + (response?.status ?? "unknown"));
+            if (!response || !response.ok) {
+                throw new Error("EXIR worker HTTP " + (response?.status ?? "unknown"));
+            }
+
+            const rawPrice = (await response.text()).trim();
+            // Worker returns a plain number, for example: 257747.
+            if (!/^\d+(?:\.\d+)?$/.test(rawPrice)) {
+                throw new Error("Invalid EXIR worker response");
+            }
+
+            const workerPrice = Number(rawPrice);
+            if (!Number.isFinite(workerPrice) || workerPrice <= 0) {
+                throw new Error("Invalid EXIR worker price");
+            }
+
+            exirPublishLivePrice(workerPrice);
+            return workerPrice;
+        } catch (workerError) {
+            recordApiDiagnostic({
+                url: workerUrl,
+                outcome: "exir-worker-fallback",
+                detail: workerError?.message || String(workerError)
+            });
         }
-
-        const rawPrice = (await response.text()).trim();
-        // Worker returns a plain number, for example: 257747.
-        if (!/^\d+(?:\.\d+)?$/.test(rawPrice)) {
-            throw new Error("Invalid EXIR worker response");
-        }
-
-        const workerPrice = Number(rawPrice);
-        if (!Number.isFinite(workerPrice) || workerPrice <= 0) {
-            throw new Error("Invalid EXIR worker price");
-        }
-
-        exirPublishLivePrice(workerPrice);
-        return workerPrice;
-    } catch (workerError) {
-        recordApiDiagnostic({
-            url: EXIR_WORKER_PRICE_URL,
-            outcome: "exir-worker-fallback",
-            detail: workerError?.message || String(workerError)
-        });
     }
 
     // 2) Worker failed: use the original EXIR REST API price.
@@ -13098,6 +13126,7 @@ function setGlobalPulseChange(id, value){
     element.classList.add(number > 0 ? "positive" : number < 0 ? "negative" : "flat");
 }
 const GLOBAL_PULSE_IRAN_METALS_URL = "https://seke-aux18.phloxcoin.workers.dev/";
+const GLOBAL_PULSE_IRAN_METALS_ARVAN_URL = "https://seke-aux18.mimabdibcc-4uywm.arvanedge.ir/";
 const GLOBAL_PULSE_IRAN_METALS_CACHE_KEY = "globalPulseIranMetalsCache-v1";
 let globalPulseIranMetalsLoadInProgress = null;
 function globalPulseApplyIranMetalPrice(priceId, changeId, price, change){
@@ -13138,7 +13167,8 @@ async function loadGlobalPulseIranianMetals(){
             const payload=await fetchGlobalPulseJson(
                 GLOBAL_PULSE_IRAN_METALS_URL,
                 data=>Number(data?.seke)>0&&Number(data?.aux18)>0
-                    &&data?.sekeChange!==undefined&&data?.aux18Change!==undefined
+                    &&data?.sekeChange!==undefined&&data?.aux18Change!==undefined,
+                [GLOBAL_PULSE_IRAN_METALS_ARVAN_URL]
             );
             if(!globalPulseApplyIranMetals(payload)) throw new Error("Invalid Iranian metals payload");
             try{localStorage.setItem(GLOBAL_PULSE_IRAN_METALS_CACHE_KEY,JSON.stringify({payload,updatedAt:Date.now()}));}catch(e){}
@@ -13206,10 +13236,12 @@ async function globalPulseCheckNotification(commodity, percent, currentPrice=nul
     }
     globalPulseSaveAlertState();
 }
-async function fetchGlobalPulseJson(url, validatePayload = null){
-    const freshUrl = url + (url.includes("?") ? "&" : "?") + "fresh=" + Date.now();
+async function fetchGlobalPulseJson(url, validatePayload = null, fallbackUrls = []){
+    const withFreshParam = base => base + (base.includes("?") ? "&" : "?") + "fresh=" + Date.now();
+    const directUrls = [withFreshParam(url), ...(Array.isArray(fallbackUrls) ? fallbackUrls.map(withFreshParam) : [])];
+    const requestUrls = [...directUrls, ...directUrls.map(target => `https://proxy.cors.dev/${target}`)];
     const response = await fetchWithFallback(
-        [freshUrl, `https://proxy.cors.dev/${freshUrl}`],
+        requestUrls,
         { method: "GET", cache: "no-store", headers: { "Accept": "application/json" } },
         8000,
         async candidate => {
@@ -18130,12 +18162,13 @@ async function loadCryptoPortfolio(
    RF / KJ SIGNAL MATRIX MONITOR
 ===================================================== */
 const RFKJ_WORKER_URL = "https://signalmatrix.rxw1.workers.dev/";
+const RFKJ_ARVAN_URL = "https://signalmatrix.mimabdibcc-4uywm.arvanedge.ir/";
 const RFKJ_FALLBACK_URL = "https://ropmwamrcvvuwrvajxdr.supabase.co/functions/v1/clever-handler/";
 const RFKJ_REQUEST_TIMEOUT_MS = 5000;
-let rfkjActiveApiIndex = 0; // 0 = primary worker, 1 = Supabase fallback
+let rfkjActiveApiIndex = 0; // 0 = primary, 1 = Arvan mirror, 2 = Supabase fallback
 
 async function rfkjFetchWithFailover(query){
-    const urls = [RFKJ_WORKER_URL, RFKJ_FALLBACK_URL];
+    const urls = [RFKJ_WORKER_URL, RFKJ_ARVAN_URL, RFKJ_FALLBACK_URL];
     const makeUrl = base => base + (base.includes("?") ? "&" : "?") + query;
     const tryFetch = async base => {
         const response = await fetchWithTimeout(makeUrl(base), {
@@ -18167,25 +18200,21 @@ async function rfkjFetchWithFailover(query){
         }
         return data;
     };
-    // Probe primary, then fallback exactly once. Repeating the primary in the
-    // same cycle multiplied traffic without improving recovery probability.
-    let primaryError = null;
-    try {
-        const data = await tryFetch(urls[0]);
-        rfkjActiveApiIndex = 0;
-        clearPageIssue("signal-matrix-primary");
-        return data;
-    } catch (error) {
-        primaryError = error;
+    // Primary Worker first, its Arvan mirror second, and the existing
+    // Supabase endpoint last. A valid primary response always wins.
+    const errors = [];
+    for (let index = 0; index < urls.length; index++) {
+        try {
+            const data = await tryFetch(urls[index]);
+            rfkjActiveApiIndex = index;
+            if(index===0) clearPageIssue("signal-matrix-primary");
+            else setPageIssue("signal-matrix-primary", `Primary Worker unavailable; fallback ${index===1?"Arvan":"Supabase"} active`, "warn");
+            return data;
+        } catch (error) {
+            errors.push(error);
+        }
     }
-    try {
-        const data = await tryFetch(urls[1]);
-        rfkjActiveApiIndex = 1;
-        setPageIssue("signal-matrix-primary", `Primary Worker failed; Supabase fallback active (${primaryError?.message || "request failed"})`, "warn");
-        return data;
-    } catch (fallbackError) {
-        throw new Error(`Signal Matrix APIs unavailable (primary: ${primaryError?.message || "failed"}; fallback: ${fallbackError?.message || "failed"})`);
-    }
+    throw new Error(`Signal Matrix APIs unavailable (${errors.map((error, index) => `${index + 1}: ${error?.message || "failed"}`).join("; ")})`);
 }
 /* TSETMC Signal Matrix data engine.
    Intraday candles are built from TSETMC's per-session closing-price history;
@@ -22302,7 +22331,8 @@ if (
   // The Worker is first because it is the most frequently updated source.
   const WORKER_URL='https://financial-chart-history.rahdatair.workers.dev/history';
   const GITHUB_URL='https://raw.githubusercontent.com/test1800/test1800.github.io/refs/heads/main/Record/Record-dollar.json';
-  const HISTORY_URLS=[WORKER_URL,GITHUB_URL];
+  const ARVAN_URL='https://test124578.s3-website.ir-central1.arvanstorage.ir/Record-dollar.json';
+  const HISTORY_URLS=[{key:'github',urls:[GITHUB_URL,ARVAN_URL]},{key:'worker',urls:[WORKER_URL]}];
   const REMOTE_META_KEY='financialDashboardPriceChartRemoteMetaV4';
   function normalizeTimestamp(value){
     if(value===null||value===undefined||value==='')return NaN;
@@ -22390,23 +22420,29 @@ if (
       const existingByTime=new Map(localHistory.map(p=>[Math.round(Number(p.t)),Number(p.v)]));
       const workerTimes=new Set(),remoteUpserts=new Map();
       for(let sourceIndex=0;sourceIndex<sources.length;sourceIndex++){
-        const url=sources[sourceIndex],key=url===WORKER_URL?'worker':'github';
-        // Keep the opening few percent visible instead of resetting to white while fetch is pending.
+        const source=sources[sourceIndex],key=source.key;
+        // GitHub is the authoritative Record source. Arvan is requested only if
+        // that same file is unavailable or invalid; the Worker remains independent.
         const sourceStart=3+(sourceIndex/sources.length)*85;
         const sourceWidth=85/sources.length;
+        let selectedUrl=source.urls[0]||'';
         if(range===syncRange)setChartProgress(sourceStart,'processing');
         try{
-          let responseText;
-          {
-            // Fetch the raw GitHub file directly on every cycle. Its update timing is manual
-            // and unpredictable, so the FinancialRecord bootstrap cache is not a freshness gate.
-            const response=await fetchWithTimeout(url+(url.includes('?')?'&':'?')+'_chartSync='+Date.now(),{method:'GET',headers:{'Accept':'application/json'},cache:'no-store'},15000);
-            if(!response.ok)throw new Error('HTTP '+response.status);
-            responseText=await response.text();
+          let responseText=null,payload=null,lastSourceError=null;
+          for(const url of source.urls){
+            try{
+              const response=await fetchWithTimeout(url+(url.includes('?')?'&':'?')+'_chartSync='+Date.now(),{method:'GET',headers:{'Accept':'application/json'},cache:'no-store'},15000);
+              if(!response.ok)throw new Error('HTTP '+response.status);
+              const candidateText=await response.text();
+              const candidatePayload=key==='github'?financialRecordPayload(candidateText,'USD'):JSON.parse(candidateText);
+              if(!candidatePayload)throw new Error('Record-dollar.json has no USD history record');
+              const candidateRows=importedRows(candidatePayload);
+              if(!candidateRows.length||!normalizeImportedRows(syncRange==='hour'?candidateRows.slice(-50):candidateRows,Number(candidatePayload&&candidatePayload.precision)||0).length)throw new Error('History source returned no valid price records');
+              responseText=candidateText;payload=candidatePayload;selectedUrl=url;break;
+            }catch(sourceError){lastSourceError=sourceError;}
           }
+          if(!payload)throw lastSourceError||new Error('No valid history source');
           if(range===syncRange)setChartProgress(sourceStart+sourceWidth*.28,'processing');
-          const payload=url===GITHUB_URL?financialRecordPayload(responseText,'USD'):JSON.parse(responseText);
-          if(!payload)throw new Error('Record-dollar.json has no USD history record');
           const remoteRows=importedRows(payload);
           const normalizedRemoteRows=normalizeImportedRows(syncRange==='hour'?remoteRows.slice(-50):remoteRows,Number(payload&&payload.precision)||0);
           if(!remoteRows.length || !normalizedRemoteRows.length)throw new Error('History API returned no valid price records');
@@ -22435,9 +22471,9 @@ if (
             if(isWorker){workerTimes.add(t);if(existingByTime.get(t)!==v){remoteUpserts.set(t,{t,v});existingByTime.set(t,v)}}
             else if(!workerTimes.has(t)&&!existingByTime.has(t)){remoteUpserts.set(t,{t,v});existingByTime.set(t,v)}
           }
-          meta[key]={url,count:incomingCount,fingerprint,initialized:true,checkedAt:Date.now(),processed:incoming.length,added:remoteUpserts.size};
+          meta[key]={url:selectedUrl,primaryUrl:source.urls[0]||'',count:incomingCount,fingerprint,initialized:true,checkedAt:Date.now(),processed:incoming.length,added:remoteUpserts.size};
           if(range===syncRange)setChartProgress(sourceStart+sourceWidth*.94,'processing');
-        }catch(sourceError){const detail=String(sourceError&&sourceError.message||sourceError||'Request failed');sourceErrors.push((key==='worker'?'Worker':'GitHub')+': '+detail);meta[key]={...(meta[key]||{}),url,lastError:detail,failedAt:Date.now()};console.warn('Price Chart history sync failed for '+url+':',sourceError);}
+        }catch(sourceError){const detail=String(sourceError&&sourceError.message||sourceError||'Request failed');sourceErrors.push((key==='worker'?'Worker':'GitHub')+': '+detail);meta[key]={...(meta[key]||{}),url:selectedUrl,lastError:detail,failedAt:Date.now()};console.warn('Price Chart history sync failed for '+selectedUrl+':',sourceError);}
       }
       if(range===syncRange)setChartProgress(92,'processing');
       const changedPoints=Array.from(remoteUpserts.values());
@@ -23116,7 +23152,8 @@ if (
   // The Worker is first because it is the most frequently updated source.
   const WORKER_URL='https://coin-chart-history.info-intoken.workers.dev/history';
   const GITHUB_URL='https://raw.githubusercontent.com/test1800/test1800.github.io/refs/heads/main/Record/Record-coin.json';
-  const HISTORY_URLS=[WORKER_URL,GITHUB_URL];
+  const ARVAN_URL='https://test124578.s3-website.ir-central1.arvanstorage.ir/Record-coin.json';
+  const HISTORY_URLS=[{key:'github',urls:[GITHUB_URL,ARVAN_URL]},{key:'worker',urls:[WORKER_URL]}];
   const REMOTE_META_KEY='financialDashboardCoinPriceChartRemoteMetaV1';
   function normalizeTimestamp(value){
     if(value===null||value===undefined||value==='')return NaN;
@@ -23198,23 +23235,29 @@ if (
       for(const point of read())rememberTime(point.t);
       const additions=[];
       for(let sourceIndex=0;sourceIndex<sources.length;sourceIndex++){
-        const url=sources[sourceIndex],key=url===WORKER_URL?'worker':'github';
-        // Keep the opening few percent visible instead of resetting to white while fetch is pending.
+        const source=sources[sourceIndex],key=source.key;
+        // GitHub is the authoritative Record source. Arvan is requested only if
+        // that same file is unavailable or invalid; the Worker remains independent.
         const sourceStart=3+(sourceIndex/sources.length)*85;
         const sourceWidth=85/sources.length;
+        let selectedUrl=source.urls[0]||'';
         if(range===syncRange)setChartProgress(sourceStart,'processing');
         try{
-          let responseText;
-          {
-            // Fetch the raw GitHub file directly on every cycle. Its update timing is manual
-            // and unpredictable, so the FinancialRecord bootstrap cache is not a freshness gate.
-            const response=await fetchWithTimeout(url+(url.includes('?')?'&':'?')+'_chartSync='+Date.now(),{method:'GET',headers:{'Accept':'application/json'},cache:'no-store'},15000);
-            if(!response.ok)throw new Error('HTTP '+response.status);
-            responseText=await response.text();
+          let responseText=null,payload=null,lastSourceError=null;
+          for(const url of source.urls){
+            try{
+              const response=await fetchWithTimeout(url+(url.includes('?')?'&':'?')+'_chartSync='+Date.now(),{method:'GET',headers:{'Accept':'application/json'},cache:'no-store'},15000);
+              if(!response.ok)throw new Error('HTTP '+response.status);
+              const candidateText=await response.text();
+              const candidatePayload=key==='github'?financialRecordPayload(candidateText,'COIN'):JSON.parse(candidateText);
+              if(!candidatePayload)throw new Error('Record-coin.json has no COIN history record');
+              const candidateRows=importedRows(candidatePayload);
+              if(!candidateRows.length||!normalizeImportedRows(syncRange==='hour'?candidateRows.slice(-50):candidateRows,Number(candidatePayload&&candidatePayload.precision)||0).length)throw new Error('Coin history source returned no valid price records');
+              responseText=candidateText;payload=candidatePayload;selectedUrl=url;break;
+            }catch(sourceError){lastSourceError=sourceError;}
           }
+          if(!payload)throw lastSourceError||new Error('No valid coin history source');
           if(range===syncRange)setChartProgress(sourceStart+sourceWidth*.28,'processing');
-          const payload=url===GITHUB_URL?financialRecordPayload(responseText,'COIN'):JSON.parse(responseText);
-          if(!payload)throw new Error('Record-coin.json has no COIN history record');
           const remoteRows=importedRows(payload);
           const normalizedRemoteRows=normalizeImportedRows(syncRange==='hour'?remoteRows.slice(-50):remoteRows,Number(payload&&payload.precision)||0);
           if(!remoteRows.length || !normalizedRemoteRows.length)throw new Error('Coin history API returned no valid price records');
@@ -23243,9 +23286,9 @@ if (
             if(isWorker){workerTimes.add(t);if(existingByTime.get(t)!==v){remoteUpserts.set(t,{t,v});existingByTime.set(t,v);rememberTime(t)}}
             else if(!workerTimes.has(t)&&!existingByTime.has(t)&&!hasNearbyTime(t)){remoteUpserts.set(t,{t,v});existingByTime.set(t,v);rememberTime(t)}
           }
-          meta[key]={url,count:incomingCount,fingerprint,initialized:true,checkedAt:Date.now(),processed:incoming.length,added:remoteUpserts.size};
+          meta[key]={url:selectedUrl,primaryUrl:source.urls[0]||'',count:incomingCount,fingerprint,initialized:true,checkedAt:Date.now(),processed:incoming.length,added:remoteUpserts.size};
           if(range===syncRange)setChartProgress(sourceStart+sourceWidth*.94,'processing');
-        }catch(sourceError){const detail=String(sourceError&&sourceError.message||sourceError||'Request failed');sourceErrors.push((key==='worker'?'Worker':'GitHub')+': '+detail);meta[key]={...(meta[key]||{}),url,lastError:detail,failedAt:Date.now()};console.warn('Price Chart history sync failed for '+url+':',sourceError);}
+        }catch(sourceError){const detail=String(sourceError&&sourceError.message||sourceError||'Request failed');sourceErrors.push((key==='worker'?'Worker':'GitHub')+': '+detail);meta[key]={...(meta[key]||{}),url:selectedUrl,lastError:detail,failedAt:Date.now()};console.warn('Price Chart history sync failed for '+selectedUrl+':',sourceError);}
       }
       if(range===syncRange)setChartProgress(92,'processing');
       const changedPoints=Array.from(remoteUpserts.values());
@@ -24870,6 +24913,7 @@ const alertButton=$("alerts");if(alertButton)alertButton.onclick=openManager;
  }
  const CRYPTO_SYMBOL_HISTORY_WORKER_URL='https://crypto-chart-history.ftara1398.workers.dev/history';
  const TSE_RECORD_HISTORY_URL='https://raw.githubusercontent.com/test1800/test1800.github.io/refs/heads/main/Record/Record-TSE.json';
+ const TSE_RECORD_HISTORY_BACKUP_URL='https://test124578.s3-website.ir-central1.arvanstorage.ir/Record-TSE.json';
  const TSE_RECORD_SYNC_META='rahdata_tse_record_file_sync_v1';
  let tseRecordSyncTask=null;
  async function syncSharedTseRecordFile(force=false,requiredKey=''){
@@ -24893,15 +24937,25 @@ const alertButton=$("alerts");if(alertButton)alertButton.onclick=openManager;
     }
    }
    if(!force&&requiredKeyCached&&Number(state.checkedAt)>0&&now-Number(state.checkedAt)<15*60*1000)return Number(state.records)||0;
-   const headers={Accept:'application/json, application/x-ndjson'};
-   if(!force&&requiredKeyCached&&state.etag)headers['If-None-Match']=state.etag;if(!force&&requiredKeyCached&&state.lastModified)headers['If-Modified-Since']=state.lastModified;
-   const response=await fetchWithTimeout(TSE_RECORD_HISTORY_URL,{method:'GET',headers,cache:'no-cache'},25000);
-   if(response.status===304){state.checkedAt=now;localStorage.setItem(TSE_RECORD_SYNC_META,JSON.stringify(state));return Number(state.records)||0;}
-   if(!response.ok)throw new Error('Record-TSE.json HTTP '+response.status);
-   const rows=parseLineHistoryRecords(await response.text()).filter(row=>row&&String(row.key||'').startsWith('global:tse:')&&(Array.isArray(row.history)||Array.isArray(row.points)||Array.isArray(row.data)));
-   if(!rows.length)throw new Error('Record-TSE.json contains no TSE history records');
+   const sources=[{id:'github',url:TSE_RECORD_HISTORY_URL},{id:'arvan',url:TSE_RECORD_HISTORY_BACKUP_URL}];
+   let response=null,rows=null,sourceUsed='',lastSourceError=null;
+   for(const source of sources){
+    try{
+     const headers={Accept:'application/json, application/x-ndjson'};
+     const oldSource=String(state.source||'github');
+     if(!force&&requiredKeyCached&&state.records&&oldSource===source.id&&state.etag)headers['If-None-Match']=state.etag;
+     if(!force&&requiredKeyCached&&state.records&&oldSource===source.id&&state.lastModified)headers['If-Modified-Since']=state.lastModified;
+     const candidate=await fetchWithTimeout(source.url,{method:'GET',headers,cache:'no-cache'},25000);
+     if(candidate.status===304){state.checkedAt=now;state.source=source.id;localStorage.setItem(TSE_RECORD_SYNC_META,JSON.stringify(state));return Number(state.records)||0;}
+     if(!candidate.ok)throw new Error('HTTP '+candidate.status);
+     const candidateRows=parseLineHistoryRecords(await candidate.text()).filter(row=>row&&String(row.key||'').startsWith('global:tse:')&&(Array.isArray(row.history)||Array.isArray(row.points)||Array.isArray(row.data)));
+     if(!candidateRows.length)throw new Error('Record-TSE.json contains no TSE history records');
+     response=candidate;rows=candidateRows;sourceUsed=source.id;break;
+    }catch(error){lastSourceError=error;}
+   }
+   if(!response||!rows)throw new Error('Record-TSE.json failed from GitHub and Arvan: '+String(lastSourceError?.message||lastSourceError||'no valid data'));
    const merged=await globalPulseMergeSymbolHistory(rows);
-   state={checkedAt:now,etag:response.headers.get('etag')||'',lastModified:response.headers.get('last-modified')||'',records:rows.length,points:merged};
+   state={checkedAt:now,source:sourceUsed,etag:response.headers.get('etag')||'',lastModified:response.headers.get('last-modified')||'',records:rows.length,points:merged};
    try{localStorage.setItem(TSE_RECORD_SYNC_META,JSON.stringify(state))}catch{}
    return rows.length;
   })();
@@ -24981,12 +25035,24 @@ const alertButton=$("alerts");if(alertButton)alertButton.onclick=openManager;
     return Math.max(0,rowsAfter.length-rowsBefore.length);
    }
    const recordUrl=window.__financialRecordFileUrlForKey?.(item.key)||null;
-   const urls=recordUrl?[recordUrl]:[];
-   if(item.type==='crypto'||item.type==='commodity')urls.push(CRYPTO_SYMBOL_HISTORY_WORKER_URL+'?symbol='+encodeURIComponent(String(item.symbol||'').trim().toUpperCase()));
+   const recordBackupUrl=window.__financialRecordFileBackupUrlForKey?.(item.key)||null;
+   const sourceGroups=[];
+   if(recordUrl)sourceGroups.push({name:'Record GitHub/Arvan',urls:[recordUrl,recordBackupUrl].filter(Boolean)});
+   if(item.type==='crypto'||item.type==='commodity')sourceGroups.push({name:'history Worker',urls:[CRYPTO_SYMBOL_HISTORY_WORKER_URL+'?symbol='+encodeURIComponent(String(item.symbol||'').trim().toUpperCase())]});
    let added=0,success=0;const errors=[];
-   for(const url of urls){
-    try{const record=await fetchHistoryRecord(url,item.key,item.symbol,force);if(!record)throw new Error('No history record for '+item.key);const recordKey=String(record.key||'');const recordGroup=String(record.group||'').toUpperCase();const recordSymbol=String(record.symbol||'').trim().toUpperCase();const expectedSymbol=String(item.symbol||'').trim().toUpperCase();if(recordKey!==String(item.key)||!recordSymbol||!expectedSymbol||recordSymbol!==expectedSymbol||recordGroup==='USD'||recordKey==='dollar'||recordSymbol==='USD'||recordSymbol==='DOLLAR')throw new Error('Rejected foreign or unlabelled history record for '+item.key);const points=decodeLineHistoryRecord(record);if(points.length){await saveSymbolChartPoints(item.key,points,item.symbol||record.symbol);added+=points.length}success++}
-    catch(error){errors.push(String(error&&error.message||error));console.warn('Rahdata remote history source failed',url,item.key,error)}
+   for(const source of sourceGroups){
+    let sourceSucceeded=false,lastSourceError=null;
+    for(const url of source.urls){
+     try{
+      const record=await fetchHistoryRecord(url,item.key,item.symbol,force);
+      if(!record)throw new Error('No history record for '+item.key);
+      const recordKey=String(record.key||''),recordGroup=String(record.group||'').toUpperCase(),recordSymbol=String(record.symbol||'').trim().toUpperCase(),expectedSymbol=String(item.symbol||'').trim().toUpperCase();
+      if(recordKey!==String(item.key)||!recordSymbol||!expectedSymbol||recordSymbol!==expectedSymbol||recordGroup==='USD'||recordKey==='dollar'||recordSymbol==='USD'||recordSymbol==='DOLLAR')throw new Error('Rejected foreign or unlabelled history record for '+item.key);
+      const points=decodeLineHistoryRecord(record);if(!points.length)throw new Error('No valid price points for '+item.key);
+      await saveSymbolChartPoints(item.key,points,item.symbol||record.symbol);added+=points.length;success++;sourceSucceeded=true;break;
+     }catch(error){lastSourceError=error;console.warn('Rahdata remote history source failed',url,item.key,error);}
+    }
+    if(!sourceSucceeded)errors.push(source.name+': '+String(lastSourceError&&lastSourceError.message||lastSourceError||'no valid source'));
    }
    try{localStorage.setItem(marker,JSON.stringify({checkedAt:Date.now(),success,added,errors:errors.slice(0,3)}))}catch{}
    return added;
